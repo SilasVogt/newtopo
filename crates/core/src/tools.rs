@@ -1817,6 +1817,15 @@ pub fn iso_walk_within(
     let key = |f: FaceId, d: IsoDir, v: f64| (f, d == IsoDir::U, (v * 1e6).round() as i64);
     let mut seen = std::collections::HashSet::new();
     seen.insert(key(face, dir, value));
+    // The walk must end, so a face takes one line per direction. Coming
+    // back to a face at another value is never a second line that anyone
+    // meant: it happens when neighbouring faces' parameter directions are
+    // turned against each other by less than the 15° match (coplanar faces
+    // of a gear's teeth, say). The line then bends a little at every
+    // crossing, zigzags between two faces at a new value each time, and
+    // the walk would never repeat a key (the app froze).
+    let mut on_face = std::collections::HashSet::new();
+    on_face.insert((face, dir == IsoDir::U));
     while let Some((f, d, v)) = queue.pop() {
         let fg = ctx.face(f);
         let di = if d == IsoDir::U { 0 } else { 1 };
@@ -1878,6 +1887,9 @@ pub fn iso_walk_within(
                         let val = if ci2 == 0 { uv2.x } else { uv2.y };
                         let nv = eval::lines::iso_norm(fg2, ci2, val);
                         let k = key(f2, nd, nv);
+                        if seen.contains(&k) || !on_face.insert((f2, nd == IsoDir::U)) {
+                            break;
+                        }
                         if seen.insert(k) {
                             out.push(IsoPiece {
                                 body,

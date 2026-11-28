@@ -677,3 +677,38 @@ fn unnamed_instances_fall_back_and_real_names_are_kept() {
     unique.dedup();
     assert_eq!(unique.len(), 4, "{names:?}");
 }
+
+/// A through iso line always ends, with one line per face and direction.
+/// Where neighbouring faces' parameter directions are turned against each
+/// other by less than the 15° match, the walk used to come back to a face
+/// at a new value every time round and never stop (the app froze; seen on
+/// real parts with coplanar faces, such as the tooth tops of a pulley).
+/// None of the reference models has such faces, so this only guards the
+/// rule that ends the walk.
+#[test]
+fn occt_through_iso_walk_puts_one_line_on_a_face() {
+    let mut crossed = 0;
+    for m in newtopo_testmodels::MODELS {
+        let (s, b) = occt_scene(m.name);
+        let c = s.ctx(b).unwrap();
+        let nf = c.topo.faces.len();
+        for f in (0..nf as u32).step_by((nf / 12).max(1)) {
+            for dir in [IsoDir::U, IsoDir::V] {
+                for value in [0.2, 0.5] {
+                    let pieces = newtopo_core::tools::iso_walk(c, b, FaceId(f), dir, value);
+                    crossed += pieces.len() - 1;
+                    let mut seen = BTreeSet::new();
+                    for p in &pieces {
+                        assert!(
+                            seen.insert((p.face, p.dir == IsoDir::U)),
+                            "{} f{f}: two lines on face {} in one walk",
+                            m.name,
+                            p.face.0
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(crossed > 0, "some walks cross onto other faces");
+}

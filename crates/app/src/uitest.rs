@@ -1639,7 +1639,10 @@ fn iso_snaps_to_an_existing_vertex() {
         assert!(h.app.st.tool.iso_preview.as_ref().unwrap().snap.is_none());
         far = far.max(gap(&h, v));
     }
-    assert!(far > 1e-2, "without snap the line follows the pointer: {far}");
+    assert!(
+        far > 1e-2,
+        "without snap the line follows the pointer: {far}"
+    );
 }
 
 /// A Vertex Slide drag that starts on a vertex slides that vertex alone,
