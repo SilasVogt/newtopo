@@ -170,6 +170,14 @@ impl Scene {
     ) -> anyhow::Result<BodyId> {
         let ctx = BodyCtx::build(self.kernel.clone(), kbody).map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut doc = (*self.doc).clone();
+        // The body is added to every stored snapshot too, so an id handed
+        // out here (a new layer) must be free in all of them, not only in
+        // the current document: after an undo, redo snapshots hold ids the
+        // current counter would hand out again.
+        doc.next_id = self
+            .snapshots()
+            .map(|s| s.next_id)
+            .fold(doc.next_id, u32::max);
         // Document body ids equal kernel body ids (the app queries the
         // kernel with them).
         let id = kbody;
@@ -220,6 +228,7 @@ impl Scene {
         let entry = doc.bodies.last().cloned();
         let layer_rec = doc.layers.iter().find(|l| l.id == layer).cloned();
         let next_id = doc.next_id;
+        let units = doc.settings.units.clone();
         self.coalesce = None;
         self.doc = Arc::new(doc);
         if let (Some(entry), Some(layer_rec)) = (entry, layer_rec) {
@@ -229,10 +238,20 @@ impl Scene {
                     .chain(m.redo.iter_mut())
             });
             for snap in self.undo.iter_mut().chain(self.redo.iter_mut()).chain(mark) {
-                adopt_body(Arc::make_mut(snap), &entry, &layer_rec, next_id);
+                adopt_body(Arc::make_mut(snap), &entry, &layer_rec, next_id, &units);
             }
         }
         Ok(id)
+    }
+
+    /// Every stored snapshot: undo, redo and those of an open preview.
+    fn snapshots(&self) -> impl Iterator<Item = &Arc<Document>> {
+        let mark = self.preview.iter().flat_map(|m| {
+            std::iter::once(&m.doc)
+                .chain(m.undo.iter())
+                .chain(m.redo.iter())
+        });
+        self.undo.iter().chain(self.redo.iter()).chain(mark)
     }
 
     pub fn body_view(&self, body: BodyId) -> Option<BodyView<'_>> {
@@ -1158,8 +1177,11 @@ pub fn issue_reason(i: &Issue) -> &'static str {
 
 /// Add an imported body to a stored snapshot. The body goes on the layer it
 /// was imported to; a snapshot that doesn't have that layer uses its layer
-/// of the same name, or gets the layer.
-fn adopt_body(snap: &mut Document, entry: &BodyEntry, layer: &Layer, next_id: u32) {
+/// of the same name, or gets the layer. The snapshot takes the document's
+/// unit: the body's geometry is stored in it, and a document with bodies
+/// never changes unit (`Op::SetUnits` is refused), so a snapshot in another
+/// unit had no bodies to reinterpret.
+fn adopt_body(snap: &mut Document, entry: &BodyEntry, layer: &Layer, next_id: u32, units: &str) {
     if snap.body(entry.id).is_some() {
         return;
     }
@@ -1172,6 +1194,9 @@ fn adopt_body(snap: &mut Document, entry: &BodyEntry, layer: &Layer, next_id: u3
     }
     snap.bodies.push(entry);
     snap.next_id = snap.next_id.max(next_id);
+    if snap.settings.units != units {
+        snap.settings.units = units.to_owned();
+    }
 }
 
 #[cfg(test)]
@@ -1231,6 +1256,78 @@ mod import_undo_tests {
             assert_eq!(d.next_id, next_id, "ids handed out stay unique");
             scene.undo();
         }
+    }
+}
+
+#[cfg(test)]
+mod import_history_tests {
+    use super::*;
+
+    fn import(
+        scene: &mut Scene,
+        k: &newtopo_kernel::mock::MockKernel,
+        layer: Option<&str>,
+    ) -> BodyId {
+        let attrs = BodyAttributes {
+            layer: layer.map(str::to_owned),
+            ..Default::default()
+        };
+        scene
+            .add_kernel_body(
+                k.add_box([1.0, 1.0, 1.0].into()),
+                attrs,
+                Default::default(),
+                None,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn an_import_layer_never_takes_the_id_of_a_layer_in_redo_history() {
+        let k = Arc::new(newtopo_kernel::mock::MockKernel::default());
+        let mut scene = Scene::new(k.clone());
+        scene.apply(Op::CreateLayer { name: "Old".into() }).unwrap();
+        let old = scene
+            .doc()
+            .layers
+            .iter()
+            .find(|l| l.name == "Old")
+            .unwrap()
+            .id;
+        assert!(scene.undo());
+        let b = import(&mut scene, &k, Some("Imported"));
+        let layer = scene.doc().body(b).unwrap().layer;
+        assert_ne!(layer, old, "the id is free in every snapshot");
+        assert!(scene.redo());
+        let d = scene.doc();
+        assert_eq!(d.body(b).unwrap().layer, layer);
+        let name = |id| {
+            d.layers
+                .iter()
+                .find(|l| l.id == id)
+                .map(|l| l.name.as_str())
+        };
+        assert_eq!(name(layer), Some("Imported"));
+        assert_eq!(name(old), Some("Old"));
+    }
+
+    #[test]
+    fn undo_keeps_the_unit_of_the_imported_geometry() {
+        let k = Arc::new(newtopo_kernel::mock::MockKernel::default());
+        let mut scene = Scene::new(k.clone());
+        assert_eq!(scene.doc().settings.units, "mm");
+        // What the app does for a first import in another unit.
+        scene.apply(Op::SetUnits { units: "m".into() }).unwrap();
+        let b = import(&mut scene, &k, None);
+        while scene.undo() {}
+        assert!(scene.doc().body(b).is_some());
+        assert_eq!(
+            scene.doc().settings.units,
+            "m",
+            "the body is stored in metres"
+        );
+        while scene.redo() {}
+        assert_eq!(scene.doc().settings.units, "m");
     }
 }
 
