@@ -678,16 +678,20 @@ fn unnamed_instances_fall_back_and_real_names_are_kept() {
     assert_eq!(unique.len(), 4, "{names:?}");
 }
 
-/// A through iso line always ends, with one line per face and direction.
+/// A through-iso walk ends, and it keeps a line that reaches a face twice.
+///
 /// Where neighbouring faces' parameter directions are turned against each
 /// other by less than the 15° match, the walk used to come back to a face
 /// at a new value every time round and never stop (the app froze; seen on
 /// real parts with coplanar faces, such as the tooth tops of a pulley).
-/// None of the reference models has such faces, so this only guards the
-/// rule that ends the walk.
+/// None of the reference models has such faces, so the hang itself is not
+/// reproduced here: this checks that every walk stays far below the cap on
+/// its pieces, and that the rule which ends the zigzag does not cut a line
+/// that crosses a ring face on both sides (the flange's hub fillet).
 #[test]
-fn occt_through_iso_walk_puts_one_line_on_a_face() {
+fn occt_through_iso_walk_ends_and_keeps_both_sides() {
     let mut crossed = 0;
+    let mut both_sides = Vec::new();
     for m in newtopo_testmodels::MODELS {
         let (s, b) = occt_scene(m.name);
         let c = s.ctx(b).unwrap();
@@ -697,18 +701,33 @@ fn occt_through_iso_walk_puts_one_line_on_a_face() {
                 for value in [0.2, 0.5] {
                     let pieces = newtopo_core::tools::iso_walk(c, b, FaceId(f), dir, value);
                     crossed += pieces.len() - 1;
+                    assert!(
+                        pieces.len() <= 4 * nf,
+                        "{} f{f}: {} pieces on {nf} faces",
+                        m.name,
+                        pieces.len()
+                    );
                     let mut seen = BTreeSet::new();
+                    let mut faces = BTreeSet::new();
                     for p in &pieces {
+                        let u = p.dir == IsoDir::U;
                         assert!(
-                            seen.insert((p.face, p.dir == IsoDir::U)),
-                            "{} f{f}: two lines on face {} in one walk",
+                            seen.insert((p.face, u, (p.value * 1e6).round() as i64)),
+                            "{} f{f}: the same line twice on face {}",
                             m.name,
                             p.face.0
                         );
+                        if !faces.insert((p.face, u)) {
+                            both_sides.push((m.name, f, p.face.0));
+                        }
                     }
                 }
             }
         }
     }
     assert!(crossed > 0, "some walks cross onto other faces");
+    assert!(
+        both_sides.iter().any(|(m, _, _)| *m == "flange"),
+        "a line across the flange reaches the hub fillet on both sides: {both_sides:?}"
+    );
 }

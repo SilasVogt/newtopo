@@ -672,20 +672,26 @@ impl AppState {
             cand.push(mid);
         }
         // Only points on this face: the kernel's closest point on the face
-        // must be the point itself.
+        // must be the point itself, as far as the screen can tell. The
+        // candidates are display data (f32 positions, an edge midpoint on
+        // the drawn polyline, which sags off a curved face), so the snap
+        // goes to the closest point on the face, if that is the same spot
+        // on screen and near in space.
         let scene = self.doc.scene.as_ref()?;
         let kb = self.kbody(body)?;
+        let m = self.body_transform(body)?;
         let k = scene.kernel.clone();
-        let tol = self.scene_sphere().1 * 1e-6 + 1e-9;
-        cand.into_iter().find(|w| {
-            let Some(bp) = self.to_body(body, *w) else {
-                return false;
-            };
-            guard(|| k.project_to_face(kb, face, &[bp]))
+        let near = self.scene_sphere().1 * 2e-3 + 1e-9;
+        cand.into_iter().find_map(|w| {
+            let bp = self.to_body(body, w)?;
+            let (_, q) = guard(|| k.project_to_face(kb, face, &[bp]))
                 .ok()
                 .and_then(Result::ok)
-                .and_then(|r| r.first().copied().flatten())
-                .is_some_and(|(_, q)| q.distance(bp) <= tol)
+                .and_then(|r| r.first().copied().flatten())?;
+            let on = m.transform_point3(q);
+            let (sw, _) = cam.project(w)?;
+            let (so, _) = cam.project(on)?;
+            (on.distance(w) <= near && (sw - so).length() <= 1.5).then_some(on)
         })
     }
 

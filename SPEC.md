@@ -890,9 +890,12 @@ Places one exact iso line where you click.
   the parameter value through that point, and continue. Neighbouring faces'
   UV axes don't need to line up; the match is in 3D. Stop where no direction
   matches, at a sharp edge, or when the walk returns to its start (a loop).
-  A face takes one line per direction in a walk: where neighbouring faces'
-  directions differ by a few degrees the line bends at each crossing and
-  would otherwise come back to a face at a new value for ever.
+  A line may reach a face twice at different values (across a boss it
+  crosses the ring fillet on both sides), but it does not come back to a
+  face it already ran through on its own way from the start: where
+  neighbouring faces' directions differ by a few degrees the line bends at
+  each crossing and would otherwise zigzag back to a face at a new value
+  for ever. A walk also ends at 8 pieces per face of the body.
   The rule stores the pieces it produced as
   `IsoPiece { face, dir, value, seed: Option<f64> }`. `seed` (the click
   position, as a parameter along
@@ -1714,8 +1717,9 @@ their curve into a curve neighbour, corners and pinned vertices never; the
 result must stay valid). **Protect corners** (parameter, on; the app's
 checkbox is off by default) is the explicit override for corners: off, a
 corner merges into the picked neighbour like a free vertex, and if it was
-pinned the neighbour is pinned in its place. A closed feature loop still
-keeps at least three vertices. The refusal names the option. Vertices that share no polygon are welded
+pinned the neighbour is pinned in its place. Two feature edges still
+never fold onto each other (the corner's and the neighbour's edge to the
+same vertex), so a closed feature loop keeps at least three vertices. The refusal names the option. Vertices that share no polygon are welded
 (Merge by Distance's weld rules, §9.5.7), for example to zip up a slit:
 the first vertex moves onto the second, which survives whatever the role
 order of §9.5.7 would pick. Moving it reshapes its polygons, so they are

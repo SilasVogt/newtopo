@@ -517,11 +517,7 @@ fn target_merge_of_a_corner_when_not_protected() {
     }
 }
 
-/// An unprotected corner still can't shrink a closed feature loop below
-/// three vertices: a fan of six triangles round a pinned centre, with one
-/// triangle's three edges hard.
-#[test]
-fn unprotected_corner_merge_keeps_a_feature_loop_of_three() {
+fn hard_fan(hard: &[(u32, u32)]) -> EditMesh {
     let mut pts = vec![DVec3::ZERO];
     pts.extend((0..6).map(|i| {
         let a = i as f64 * std::f64::consts::FRAC_PI_3;
@@ -530,23 +526,45 @@ fn unprotected_corner_merge_keeps_a_feature_loop_of_three() {
     let polys = (0..6u32).map(|i| vec![0, 1 + i, 1 + (i + 1) % 6]).collect();
     let mut m = raw(pts, polys);
     m.pinned[0] = true;
-    let hard = EdgeFlags {
+    let flags = EdgeFlags {
         hard: true,
         ..EdgeFlags::NONE
     };
-    m.flagged = [(0, 1), (0, 2), (1, 2)]
-        .map(|(a, b)| FlaggedEdge { a, b, flags: hard })
-        .to_vec();
+    let mut flagged: Vec<FlaggedEdge> = hard
+        .iter()
+        .map(|&(a, b)| FlaggedEdge {
+            a: a.min(b),
+            b: a.max(b),
+            flags,
+        })
+        .collect();
+    flagged.sort_by_key(|e| (e.a, e.b));
+    m.flagged = flagged;
+    m
+}
+
+/// An unprotected corner still can't fold feature edges onto each other: a
+/// fan of six triangles round a pinned centre, with hard edges.
+#[test]
+fn unprotected_corner_merge_never_folds_feature_edges() {
     let p = TargetMergeParams {
         protect_corners: false,
         ..Default::default()
     };
+    // A hard triangle 0-1-2: merging along it would leave a loop of two.
+    let m = hard_fan(&[(0, 1), (0, 2), (1, 2)]);
     for to in [1, 2] {
         let e = target_merge(&m, 0, to, &p).unwrap_err();
-        assert!(e.reason.contains("feature loop"), "{}", e.reason);
+        assert!(e.reason.contains("fold"), "{}", e.reason);
     }
     // Off the loop the centre merges like any vertex.
     assert!(target_merge(&m, 0, 4, &p).is_ok());
+    // A hard loop 0-1-2-3: merging across its unmarked diagonal 0-2 would
+    // fold 0-1 onto 2-1 and 0-3 onto 2-3.
+    let m = hard_fan(&[(0, 1), (1, 2), (2, 3), (3, 0)]);
+    let e = target_merge(&m, 0, 2, &p).unwrap_err();
+    assert!(e.reason.contains("fold"), "{}", e.reason);
+    assert!(target_merge(&m, 0, 5, &p).is_ok());
 }
 
 /// A 4 × 4 plate slit along row 2 from the left border to x = 2: the

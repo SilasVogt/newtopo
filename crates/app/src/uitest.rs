@@ -1758,6 +1758,72 @@ fn iso_snaps_to_an_existing_vertex() {
     );
 }
 
+/// Snap also takes the midpoint of an edge of a curved face: the midpoint
+/// of the drawn polyline sags off the surface, and the snap goes to the
+/// point on the face.
+#[test]
+fn iso_snaps_to_the_midpoint_of_a_curved_edge() {
+    use crate::tools::Tool;
+    let (r, height) = (20.0, 30.0);
+    let mut found = None;
+    for turn in 0..8 {
+        let mut h = Harness::new(false);
+        let k = std::sync::Arc::new(newtopo_kernel::mock::MockKernel::new());
+        let mut s = newtopo_core::scene::Scene::new(k);
+        let body = newtopo_kernel::mock::MockBody::cylinder_with_seam(
+            r,
+            height,
+            turn as f64 * std::f64::consts::FRAC_PI_4,
+        );
+        s.add_body(
+            &body.to_brep_bytes(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        h.app.st.doc.set_scene(s, None);
+        h.frames(3);
+        h.app.st.activate_tool(Tool::Iso);
+        h.app.st.tool.snap = true;
+        let cam = h.app.st.camera_matrices();
+        // Midpoints of the two rim circles (half way round from the seam).
+        let mids: Vec<glam::Vec3> = h
+            .app
+            .st
+            .vd
+            .edges
+            .iter()
+            .filter(|e| e.path.len() > 8)
+            .map(|e| e.path[e.path.len() / 2])
+            .filter(|p| h.app.st.vd.pick.is_visible(&cam, p.as_dvec3(), 0.1))
+            .collect();
+        for mid in mids {
+            // A little way onto the side face.
+            let dz = if mid.z > height as f32 * 0.5 {
+                -1.0
+            } else {
+                1.0
+            };
+            let at = h.screen_of(mid + glam::Vec3::Z * dz);
+            h.frame(vec![Event::PointerMoved(at)]);
+            h.frames(2);
+            h.app.st.on_hover_changed();
+            if let Some(p) = h.app.st.tool.iso_preview.as_ref()
+                && let Some(snap) = p.snap
+                && snap.distance(mid) < 1.0
+            {
+                found = Some(snap);
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let snap = found.expect("a snap to a rim midpoint");
+    let off = (snap.truncate().length() - r as f32).abs();
+    assert!(off < 1e-4, "on the cylinder: {off}");
+}
+
 /// A Vertex Slide drag that starts on a vertex slides that vertex alone,
 /// whatever is selected, along the edge the drag points along; dragging
 /// another way slides it along another edge from where it started. One
