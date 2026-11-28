@@ -890,12 +890,16 @@ Places one exact iso line where you click.
   the parameter value through that point, and continue. Neighbouring faces'
   UV axes don't need to line up; the match is in 3D. Stop where no direction
   matches, at a sharp edge, or when the walk returns to its start (a loop).
-  A line may reach a face twice at different values (across a boss it
-  crosses the ring fillet on both sides), but it does not come back to a
-  face it already ran through on its own way from the start: where
-  neighbouring faces' directions differ by a few degrees the line bends at
-  each crossing and would otherwise zigzag back to a face at a new value
-  for ever. A walk also ends at 8 pieces per face of the body.
+  A line may run through a face twice at different values (across a boss
+  it crosses the ring fillet on both sides, whichever of the faces it was
+  started on). It comes back to a face on its own way from the start only
+  once, and only if it did not bend (by more than 1°) at any crossing since
+  it left that face: where neighbouring faces' directions differ by a few
+  degrees the line bends at each crossing and would otherwise zigzag back
+  to a face at a new value for ever. A line that comes back to a face
+  within 0.5 % of the value of a line the walk already has there is that
+  line again and is not added. A walk also ends at about 8 pieces per face
+  of the body.
   The rule stores the pieces it produced as
   `IsoPiece { face, dir, value, seed: Option<f64> }`. `seed` (the click
   position, as a parameter along

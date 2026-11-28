@@ -1816,22 +1816,35 @@ pub fn iso_walk_within(
     let key = |f: FaceId, d: IsoDir, v: f64| (f, d == IsoDir::U, (v * 1e6).round() as i64);
     let mut seen = std::collections::HashSet::new();
     seen.insert(key(face, dir, value));
-    // The walk must end. A line may reach a face twice at different values
-    // (a line across a boss crosses its ring fillet on both sides), but it
-    // never comes back to a face it already ran through on its own way
-    // from the start: that happens when neighbouring faces' parameter
-    // directions are turned against each other by less than the 15° match
-    // (coplanar faces of a gear's teeth, say). The line then bends a little
-    // at every crossing, zigzags between two faces at a new value each
-    // time, and the walk would never repeat a key (the app froze). So each
-    // piece carries the (face, direction) pairs on its way, which bounds
-    // every way by the number of faces; the cap on the number of pieces
-    // bounds the walk as a whole.
-    type Way = std::rc::Rc<Vec<(FaceId, bool)>>;
+    // The walk must end. A line may run through a face twice at different
+    // values (a line across a boss crosses its ring fillet on both sides,
+    // and a walk that starts on the fillet comes back to it on the far
+    // side). What must not happen is the zigzag: where neighbouring faces'
+    // parameter directions are turned against each other by less than the
+    // 15° match (coplanar faces of a gear's teeth, say), the line bends a
+    // little at every crossing, comes back to a face at a new value each
+    // time, and the walk never repeats a key (the app froze). So each
+    // piece carries its way from the start: the (face, direction) pairs
+    // and whether the line bent on entering each. A line comes back to a
+    // face on its way only once, and only if it did not bend since it left
+    // that face. That bounds every way by twice the number of faces; the
+    // cap on the number of pieces bounds the walk as a whole. Pieces are
+    // taken in the order they were found, so a piece is reached by its
+    // shortest way.
+    //
+    // A line that comes back to a face at almost the value of a line the
+    // walk already has there is that line again, drifted by faces that are
+    // not quite aligned (a real second crossing is far off: the other side
+    // of a ring). Without this, such faces fill with near-identical lines.
+    const SAME_LINE: f64 = 5e-3;
+    let mut on_face: std::collections::HashMap<(FaceId, bool), Vec<f64>> = Default::default();
+    on_face.insert((face, dir == IsoDir::U), vec![value]);
+    type Way = Vec<(FaceId, bool, bool)>;
+    let straight = 1f64.to_radians().cos();
     let max_pieces = 8 * ctx.topo.faces.len() + 8;
-    let start: Way = std::rc::Rc::new(vec![(face, dir == IsoDir::U)]);
-    let mut queue = vec![(face, dir, value, start)];
-    while let Some((f, d, v, way)) = queue.pop() {
+    let start: Way = vec![(face, dir == IsoDir::U, false)];
+    let mut queue = std::collections::VecDeque::from([(face, dir, value, start)]);
+    while let Some((f, d, v, way)) = queue.pop_front() {
         let fg = ctx.face(f);
         let di = if d == IsoDir::U { 0 } else { 1 };
         let abs = eval::lines::iso_abs(fg, di, v);
@@ -1888,14 +1901,28 @@ pub fn iso_walk_within(
                 // Constant-u line runs along dv; constant-v along du.
                 let cand = [(IsoDir::U, e2.dv, 0usize), (IsoDir::V, e2.du, 1usize)];
                 for (nd, t3, ci2) in cand {
-                    if tan.dot(t3.normalize_or_zero()).abs() >= lim {
+                    let along = tan.dot(t3.normalize_or_zero()).abs();
+                    if along >= lim {
                         let val = if ci2 == 0 { uv2.x } else { uv2.y };
                         let nv = eval::lines::iso_norm(fg2, ci2, val);
                         let k = key(f2, nd, nv);
-                        let step = (f2, nd == IsoDir::U);
-                        if way.contains(&step) || out.len() >= max_pieces {
+                        let bent = along < straight;
+                        let is_u = nd == IsoDir::U;
+                        let visits: Vec<usize> = (0..way.len())
+                            .filter(|&i| way[i].0 == f2 && way[i].1 == is_u)
+                            .collect();
+                        let back = match visits[..] {
+                            [] => true,
+                            [i] => !bent && way[i + 1..].iter().all(|s| !s.2),
+                            _ => false,
+                        };
+                        let again = on_face
+                            .get(&(f2, is_u))
+                            .is_some_and(|vs| vs.iter().any(|x| (x - nv).abs() < SAME_LINE));
+                        if !back || again || seen.contains(&k) || out.len() >= max_pieces {
                             break;
                         }
+                        on_face.entry((f2, is_u)).or_default().push(nv);
                         if seen.insert(k) {
                             out.push(IsoPiece {
                                 body,
@@ -1904,9 +1931,9 @@ pub fn iso_walk_within(
                                 value: nv,
                                 seed: None,
                             });
-                            let mut next = (*way).clone();
-                            next.push(step);
-                            queue.push((f2, nd, nv, std::rc::Rc::new(next)));
+                            let mut next = way.clone();
+                            next.push((f2, is_u, bent));
+                            queue.push_back((f2, nd, nv, next));
                         }
                         break;
                     }

@@ -730,4 +730,33 @@ fn occt_through_iso_walk_ends_and_keeps_both_sides() {
         both_sides.iter().any(|(m, _, _)| *m == "flange"),
         "a line across the flange reaches the hub fillet on both sides: {both_sides:?}"
     );
+    // The same line whichever of its pieces it is started from: a walk that
+    // starts on the hub or its fillet comes back to them on the far side.
+    let (s, b) = occt_scene("flange");
+    let c = s.ctx(b).unwrap();
+    // (Values 0 and 1 are the same line on the hub's closed faces.)
+    let key = |p: &newtopo_core::doc::IsoPiece| {
+        let v = (p.value * 1e4).round() as i64 % 10_000;
+        (p.face, p.dir == IsoDir::U, v)
+    };
+    let mut checked = 0;
+    for &(_, f, _) in both_sides.iter().filter(|(m, _, _)| *m == "flange") {
+        for dir in [IsoDir::U, IsoDir::V] {
+            for value in [0.2, 0.5] {
+                let pieces = newtopo_core::tools::iso_walk(c, b, FaceId(f), dir, value);
+                let want: BTreeSet<_> = pieces.iter().map(key).collect();
+                let faces: BTreeSet<_> = pieces.iter().map(|p| p.face).collect();
+                if faces.len() == pieces.len() {
+                    continue;
+                }
+                for p in &pieces {
+                    let again = newtopo_core::tools::iso_walk(c, b, p.face, p.dir, p.value);
+                    let got: BTreeSet<_> = again.iter().map(key).collect();
+                    assert_eq!(got, want, "flange: started on face {}", p.face.0);
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 0);
 }
