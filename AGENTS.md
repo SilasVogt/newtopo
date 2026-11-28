@@ -7,7 +7,7 @@ reasons behind the rules below.
 ## Commands
 
 ```sh
-# Once: build Open CASCADE 8.0.1 (takes a while). Windows: scripts\build-occt.ps1
+# Once: build Open CASCADE 8.0.1 (takes a while).
 scripts/build-occt.sh "$HOME/.cache/newtopo-occt/install"
 export OCCT_DIR="$HOME/.cache/newtopo-occt/install"
 
@@ -17,11 +17,16 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+- Windows (PowerShell): `scripts\build-occt.ps1 -Prefix "$env:LOCALAPPDATA\newtopo-occt"`,
+  then `$env:OCCT_DIR = "$env:LOCALAPPDATA\newtopo-occt"`
+  ([`docs/INSTALL.md`](docs/INSTALL.md)).
 - macOS: also `export DYLD_LIBRARY_PATH="$OCCT_DIR/lib"` for tests.
 - Without Open CASCADE, the app, renderer and most of the core still build
   and test: `cargo test -p newtopo -p newtopo-render --no-default-features`.
 - Always set `NEWTOPO_CONFIG_DIR=<a temp dir>` so nothing touches the
-  user's real preferences, autosaves or logs.
+  user's real preferences, logs or the autosave of an untitled scene. The
+  autosave of an opened scene is written next to that scene file, so only
+  open scenes you copied into a temp dir.
 
 ## Do not open a window
 

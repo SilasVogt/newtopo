@@ -28,7 +28,8 @@ cargo build --release
 ./target/release/newtopo
 ```
 
-Windows uses `scripts\build-occt.ps1`. System packages and platform notes are
+Windows uses `scripts\build-occt.ps1 -Prefix <dir>` and PowerShell syntax
+for `OCCT_DIR`. The exact commands, system packages and platform notes are
 in [`docs/INSTALL.md`](docs/INSTALL.md).
 
 The app and the renderer also build without Open CASCADE (no CAD import, an
