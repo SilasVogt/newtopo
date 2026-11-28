@@ -1773,9 +1773,10 @@ fn iso_snaps_to_an_existing_vertex() {
     );
 }
 
-/// Snap also takes the midpoint of an edge of a curved face: the midpoint
-/// of the drawn polyline sags off the surface, and the snap goes to the
-/// point on the face.
+/// Snap also takes the midpoint of an edge of a curved face, and the snap
+/// point lies on the face. (On this circle the midpoint of the drawn
+/// polyline is one of its samples, so the sag of a midpoint between two
+/// samples is not exercised here.)
 #[test]
 fn iso_snaps_to_the_midpoint_of_a_curved_edge() {
     use crate::tools::Tool;
