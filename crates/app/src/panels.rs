@@ -1058,7 +1058,9 @@ impl AppState {
                 });
                 crate::kit::checkbox(ui, &mut self.tool.iso_split, S::ISO_SPLIT);
                 crate::kit::checkbox(ui, &mut self.tool.iso_through, S::SEG_THROUGH);
-                crate::kit::checkbox(ui, &mut self.tool.snap, S::ISO_SNAP);
+                if crate::kit::checkbox(ui, &mut self.tool.snap, S::ISO_SNAP).changed() {
+                    self.on_hover_changed();
+                }
                 if self.tool.iso_split {
                     ui.label(
                         RichText::new(

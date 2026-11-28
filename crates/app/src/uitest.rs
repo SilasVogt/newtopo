@@ -1716,6 +1716,12 @@ fn iso_snaps_to_an_existing_vertex() {
         assert!(p.snap.is_some_and(|s| s.distance(v) < 1e-4), "{:?}", p.snap);
         assert!(gap(&h, v) < 1e-3, "through the vertex: {}", gap(&h, v));
     }
+    // Toggling Snap refreshes the preview at once, pointer still.
+    h.app.st.run(Cmd::Snap);
+    assert!(!h.app.st.tool.snap);
+    assert!(h.app.st.tool.iso_preview.as_ref().unwrap().snap.is_none());
+    h.app.st.run(Cmd::Snap);
+    assert!(h.app.st.tool.iso_preview.as_ref().unwrap().snap.is_some());
     h.app.st.tool.snap = false;
     let mut far = 0.0f32;
     for dir in [IsoDirSel::U, IsoDirSel::V] {
