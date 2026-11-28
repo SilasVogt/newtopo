@@ -51,9 +51,11 @@ pub use decimate::{DecimateMode, DecimateParams, Target, decimate};
 pub use edgeslide::{
     EdgeSlideParams, TargetMergeParams, edge_slide, edge_slide_cross, target_merge,
 };
-pub use merge::{MergeMode, MergeParams, MergePosition, VertexScope, merge_by_distance};
+pub use merge::{
+    MergeMode, MergeParams, MergePosition, VertexScope, merge_at_center, merge_by_distance,
+};
 pub use mesh::{EdgeFlags, EditMesh, EditPolygon, FlaggedEdge};
-pub use pick::{edge_loop, edge_loops, shortest_edge_path, shortest_path};
+pub use pick::{edge_loop, edge_loops, edge_ring, shortest_edge_path, shortest_path};
 pub use project::{Projector, stay_on_surface};
 pub use resample::{ResampleParams, Spacing, resample};
 pub use slide::{SlideEdge, SlideMove, SlideParams, SlidePlan, slide_candidates, vertex_slide};

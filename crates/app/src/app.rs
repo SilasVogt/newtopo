@@ -836,7 +836,10 @@ impl AppState {
         DisplayParams {
             preview: self.view.preview,
             wireframe: self.view.wireframe,
-            show_verts: self.mode == Mode::Vertex && (!self.view.preview || self.in_mesh_mode()),
+            // Mesh mode shows the vertices in edge mode too, so it is clear
+            // where the edges end.
+            show_verts: (self.mode == Mode::Vertex && (!self.view.preview || self.in_mesh_mode()))
+                || (self.mode == Mode::Edge && self.in_mesh_mode()),
             mesh: self.in_mesh_mode(),
             show_grid: self.prefs.show_grid,
             up: self.prefs.up,
@@ -1213,6 +1216,7 @@ impl AppState {
             MeshSpace => self.mesh_pick_tool(MT::Space),
             MeshTargetMerge => self.mesh_pick_tool(MT::TargetMerge),
             MeshMergeByDistance => self.mesh_pick_tool(MT::MergeByDistance),
+            MeshMergeAtCenter => self.mesh_pick_tool(MT::MergeAtCenter),
             MeshLoopCleanup => self.mesh_pick_tool(MT::LoopCleanup),
             MeshResample => self.mesh_pick_tool(MT::Resample),
             MeshDecimate => self.mesh_pick_tool(MT::Decimate),

@@ -1602,9 +1602,21 @@ leaving mesh mode.
   selection). The loop walks straight on through
   every vertex inside the surface with exactly four edges (the next edge is
   the one sharing no polygon with the previous one); an open boundary edge
-  follows the boundary. It stops anywhere else, or when it closes. In
+  follows the boundary. At any other vertex (three edges where a line meets
+  the side of an n-gon, a pole) it takes the edge that runs straight on,
+  within 30° and with no second edge as straight. Where the line ends at an
+  n-gon it crosses to the n-gon's vertex straight across (within 20°, not a
+  neighbour on the n-gon) and carries on along the edge that leaves the
+  n-gon there straight on; the selection has no edge across the n-gon. It
+  stops when there is no such way on, or when it closes. In
   vertex mode the loop's vertices are selected. With the Maya navigation
   preset Alt+click orbits; use double-click or `L` there.
+- **Ring**: Ctrl+Alt+click on an edge selects its edge ring (Shift adds):
+  from the edge, across each quad to its opposite edge, in both directions,
+  round corners of the object too. It stops at a polygon that is not a
+  quad, at an open boundary, or when it closes. In vertex mode the ring's
+  vertices are selected.
+- **Vertices in edge mode**: mesh mode draws the vertices in edge mode too.
 - **Shortest Path**: Ctrl+click selects the shortest edge path (by length,
   ties to lower vertex indices) from the last clicked vertex or edge to the
   clicked one and adds it to the selection (between a vertex and an edge:
@@ -1682,6 +1694,16 @@ unevenly spaced row (inside the plate or on its border) comes out with
 equal edge lengths (1e-9), on the same line, and spacing again changes
 nothing; a jittered ring on a cylinder comes out with chords within 5 %.
 
+#### 9.5.12a Merge at Center
+Merges the selected vertices (two or more) into one at their average
+position, however far apart they are (`Alt+W`, instant). It is Merge by
+Distance (§9.5.7) on those vertices with a distance that spans them all,
+mode All, position Centroid: the same rules decide what may merge, and the
+result sits at the average if that is valid, else where the strongest
+vertex is. Refused, with the first reason, if nothing merges. **AC**: the
+four corners of an inner quad become one vertex at the quad's centre; the
+two ends of an edge become its midpoint.
+
 #### 9.5.13 Target Merge
 Click a vertex, then the vertex it merges into: the first disappears, its
 polygons use the second, which stays where it is. Vertices that share a
@@ -1735,7 +1757,8 @@ its quads concave is refused.
   the document while it runs; moving on does nothing until a new drag.
 - **Tool panel** (sections as the mockup): Select (Loop, Shortest Path),
   Move (Vertex Slide, Edge Slide, Relax, Space), Merge and clean (Target
-  Merge, Merge by Distance, Loop Cleanup, Resample, Decimate), then the
+  Merge, Merge by Distance, Merge at Center, Loop Cleanup, Resample,
+  Decimate), then the
   picked tool's values, "Stay on CAD surface" for move tools, "Keep CAD and
   hard edges", and the list of edited objects with Discard mesh edits.
   Distances are percentages of the object's bounding-box diagonal.
@@ -1743,7 +1766,8 @@ its quads concave is refused.
   object that has something selected.
 - **Shortcuts** (rebindable, none shared with CAD commands): switch `M`,
   Vertex Slide `Shift+S`, Edge Slide `Shift+E`, Relax `Shift+R`, Space
-  `Alt+S`, Target Merge `Shift+W`, Merge by Distance `Alt+M`, Loop Cleanup
+  `Alt+S`, Target Merge `Shift+W`, Merge by Distance `Alt+M`, Merge at
+  Center `Alt+W`, Loop Cleanup
   `Shift+C`, Resample `Alt+R`, Decimate `Shift+D`; Discard mesh edits and
   Select shortest path from the palette. Esc ends a slide drag (the slide
   so far stays, as one undo step that Undo reverts), then cancels a first

@@ -1054,6 +1054,91 @@ fn alt_click_selects_an_edge_loop_and_shift_alt_adds() {
     );
 }
 
+/// Ctrl+Alt+click selects the edge ring: the edges across the quads from
+/// the clicked one, none of them sharing a vertex with it.
+#[test]
+fn ctrl_alt_click_selects_the_edge_ring() {
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    let i = near_edge(&h);
+    let at = edge_mid(&h, i);
+    h.click(at, Modifiers::ALT | Modifiers::COMMAND);
+    let ring = h.app.st.mesh_sel_edges()[&b].clone();
+    assert!(ring.len() > 2, "{ring:?}");
+    let m = h.app.st.mm.meshes[&b].clone();
+    // The clicked edge: the one edge of the ring that is also on a loop
+    // through a ring edge with the other ring edges across from it.
+    let shared: Vec<[u32; 2]> = ring
+        .iter()
+        .copied()
+        .filter(|e| {
+            let mut r = newtopo_core::meshedit::edge_ring(&m, e[0], e[1]).unwrap();
+            r.iter_mut().for_each(|x| x.sort_unstable());
+            let mut want = ring.clone();
+            want.iter_mut().for_each(|x| x.sort_unstable());
+            r.sort_unstable();
+            want.sort_unstable();
+            r == want
+        })
+        .collect();
+    assert!(!shared.is_empty(), "the selection is one edge ring");
+    for (i, e) in ring.iter().enumerate() {
+        for f in &ring[i + 1..] {
+            assert!(
+                !e.iter().any(|v| f.contains(v)),
+                "ring edges share no vertex"
+            );
+        }
+    }
+    assert_eq!(
+        {
+            let mut r = newtopo_core::meshedit::edge_ring(&m, shared[0][0], shared[0][1]).unwrap();
+            r.sort_unstable();
+            r
+        },
+        {
+            let mut r = ring.clone();
+            r.iter_mut().for_each(|e| e.sort_unstable());
+            r.sort_unstable();
+            r
+        }
+    );
+}
+
+/// Merge at Center on four selected vertices leaves one.
+#[test]
+fn merge_at_center_runs_on_the_selected_vertices() {
+    use crate::selection::VertSel;
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    h.key(Key::Num1, Modifiers::NONE);
+    let m = h.app.st.mm.meshes[&b].clone();
+    // The corners of a quad with only free vertices.
+    let free = |v: u32| {
+        newtopo_core::meshedit::slide_candidates(&m, &[v], Default::default()).unwrap()[0]
+            .1
+            .len()
+            == 4
+    };
+    let quad = m
+        .polygons
+        .iter()
+        .find(|p| p.verts.len() == 4 && p.verts.iter().all(|&v| free(v)))
+        .expect("an inner quad")
+        .verts
+        .clone();
+    for &v in &quad {
+        h.app.st.sel.verts.insert(VertSel::Index(b, v));
+    }
+    let before = m.positions.len();
+    h.app.st.run(Cmd::MeshMergeAtCenter);
+    let after = mesh_of(&h, b).expect("an edit");
+    assert_eq!(after.positions.len() + 3, before);
+    assert_eq!(h.app.st.sel.verts.len(), 1, "the merged vertex is selected");
+    h.app.st.run(Cmd::Undo);
+    assert!(!has_edits(&h, b), "one undo step");
+}
+
 #[test]
 fn ctrl_click_selects_the_shortest_path() {
     let (mut h, b) = mesh_harness(false);

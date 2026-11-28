@@ -111,6 +111,54 @@ pub fn merge_by_distance(
     merge_preferring(mesh, scope, p, None)
 }
 
+/// Merge at Center: merge the given vertices into one at their average
+/// position, however far apart they are. It is [`merge_by_distance`] on
+/// these vertices with a distance that spans them all, so the same rules
+/// decide what may merge and where the result sits (the average if that is
+/// valid, else the strongest vertex's place). Refused if nothing merges.
+pub fn merge_at_center(
+    mesh: &EditMesh,
+    vertices: &[u32],
+    preserve: Preserve,
+) -> Result<EditOutcome, Refusal> {
+    super::check_input(mesh)?;
+    let mut vs = vertices.to_vec();
+    vs.sort_unstable();
+    vs.dedup();
+    if vs.len() < 2 {
+        return Err(Refusal::new("Select two or more vertices to merge"));
+    }
+    if let Some(v) = vs.iter().find(|&&v| v as usize >= mesh.positions.len()) {
+        return Err(Refusal::new(format!("Vertex {v} is not in this mesh")));
+    }
+    let pts: Vec<DVec3> = vs.iter().map(|&v| mesh.positions[v as usize]).collect();
+    let (lo, hi) = pts.iter().fold(
+        (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    );
+    let span = (hi - lo).length();
+    let out = merge_by_distance(
+        mesh,
+        &VertexScope::Vertices(vs.clone()),
+        &MergeParams {
+            distance: span * (1.0 + 1e-9) + 1e-12 * mesh.diagonal().max(1e-12),
+            mode: MergeMode::All,
+            position: MergePosition::Centroid,
+            with_unselected: false,
+            preserve,
+            ..MergeParams::default()
+        },
+    )?;
+    if out.mesh.positions.len() == mesh.positions.len() {
+        let why =
+            out.report.skipped.first().cloned().unwrap_or_else(|| {
+                "the mesh would fold, change its topology or lose a feature".into()
+            });
+        return Err(Refusal::new(format!("Can't merge these vertices: {why}")));
+    }
+    Ok(out)
+}
+
 /// [`merge_by_distance`] where `prefer`, if given, is visited first and so
 /// survives its cluster whatever its role (Target Merge's weld: the target
 /// stays).
