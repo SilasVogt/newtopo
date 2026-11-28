@@ -18,7 +18,8 @@ you did and what happened. A CAD file that shows the problem helps most.
 
 ## Building
 
-You need Rust 1.88 or newer, CMake 3.16+ and a C++17 compiler. Open CASCADE
+You need Rust through rustup (`rust-toolchain.toml` pins the version, and
+rustup installs it on the first build), CMake 3.16+ and a C++17 compiler. Open CASCADE
 8.0.1 is built once by a script:
 
 ```sh
@@ -29,7 +30,8 @@ cargo build --release
 ```
 
 Windows uses `scripts\build-occt.ps1 -Prefix <dir>` and PowerShell syntax
-for `OCCT_DIR`. The exact commands, system packages and platform notes are
+for `OCCT_DIR`, and needs `%OCCT_DIR%\bin` on `PATH` to run tests and
+development builds. The exact commands, system packages and platform notes are
 in [`docs/INSTALL.md`](docs/INSTALL.md).
 
 The app and the renderer also build without Open CASCADE (no CAD import, an
@@ -41,7 +43,8 @@ cargo run -p newtopo --no-default-features -- --sample
 
 ## Before you open a pull request
 
-CI runs these three on Windows, macOS and Linux. Run them locally first:
+CI runs these three (the tests on Windows, macOS and Linux). Run them
+locally first:
 
 ```sh
 cargo fmt --all --check
@@ -94,8 +97,10 @@ and that you license it under the project's licence.
 
 ### Product rules
 
-- **The app never changes the mesh on its own.** Tools show a preview and
-  apply on confirmation. No automatic topology changes, no silent clean-up.
+- **The app never changes the mesh on its own.** CAD-stage tools show a
+  preview and apply on confirmation (SPEC §5.10). Mesh mode (SPEC §9.5) is
+  destructive by design: each edit applies at once as one undo step. No
+  automatic topology changes, no silent clean-up.
 - **Either the output validates or the op is refused with a reason.** No
   op may leave an invalid mesh behind.
 - **No telemetry, no uploads.** The only network request the app makes is
