@@ -244,6 +244,22 @@ impl Scene {
         Ok(id)
     }
 
+    /// The lowest id an op may hand out while a preview is open: above every
+    /// id in the history the preview set aside. That history comes back if
+    /// the preview is cancelled, and an import during the preview adds its
+    /// body to it (matching layers by id), so an id taken from it by a
+    /// provisional op would name two different things.
+    pub(crate) fn preview_id_floor(&self) -> u32 {
+        self.preview.as_ref().map_or(0, |m| {
+            std::iter::once(&m.doc)
+                .chain(&m.undo)
+                .chain(&m.redo)
+                .map(|d| d.next_id)
+                .max()
+                .unwrap_or(0)
+        })
+    }
+
     /// Every stored snapshot: undo, redo and those of an open preview.
     fn snapshots(&self) -> impl Iterator<Item = &Arc<Document>> {
         let mark = self.preview.iter().flat_map(|m| {
@@ -1309,6 +1325,67 @@ mod import_history_tests {
         };
         assert_eq!(name(layer), Some("Imported"));
         assert_eq!(name(old), Some("Old"));
+    }
+
+    /// A layer made in a preview, after an undo, must not take the id of a
+    /// layer in the redo history the preview set aside: cancelling the
+    /// preview brings that history back with the imported body in it.
+    #[test]
+    fn a_preview_layer_never_takes_the_id_of_a_layer_in_set_aside_history() {
+        let k = Arc::new(newtopo_kernel::mock::MockKernel::default());
+        let mut scene = Scene::new(k.clone());
+        let out = scene.apply(Op::CreateLayer { name: "Old".into() }).unwrap();
+        let old = scene
+            .doc()
+            .layers
+            .iter()
+            .find(|l| l.name == "Old")
+            .unwrap()
+            .id;
+        let _ = out;
+        scene
+            .apply(Op::SetLayerVisible {
+                layer: old,
+                visible: false,
+            })
+            .unwrap();
+        assert!(scene.undo() && scene.undo());
+        scene.begin_preview();
+        scene
+            .apply(Op::CreateLayer {
+                name: "Imported".into(),
+            })
+            .unwrap();
+        let b = import(&mut scene, &k, Some("Imported"));
+        assert_ne!(scene.doc().body(b).unwrap().layer, old);
+        scene.cancel_preview();
+        assert!(scene.doc().body(b).is_some());
+        assert!(scene.redo() && scene.redo());
+        let d = scene.doc();
+        let on = d.body(b).unwrap().layer;
+        let layer = d.layers.iter().find(|l| l.id == on).unwrap();
+        assert_eq!(layer.name, "Imported");
+        assert!(layer.visible);
+        assert!(d.layers.iter().any(|l| l.id == old && !l.visible));
+    }
+
+    /// An op that hands out no id leaves the counter alone in a preview.
+    #[test]
+    fn a_preview_op_without_new_ids_keeps_the_counter() {
+        let k = Arc::new(newtopo_kernel::mock::MockKernel::default());
+        let mut scene = Scene::new(k.clone());
+        let a = import(&mut scene, &k, None);
+        scene.apply(Op::CreateLayer { name: "Old".into() }).unwrap();
+        assert!(scene.undo());
+        let next = scene.doc().next_id;
+        scene.begin_preview();
+        scene
+            .apply(Op::RenameBody {
+                body: a,
+                name: "x".into(),
+            })
+            .unwrap();
+        assert_eq!(scene.doc().next_id, next);
     }
 
     #[test]
