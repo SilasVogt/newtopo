@@ -1573,6 +1573,75 @@ fn an_unchanged_first_edit_stores_nothing() {
     assert!(!h.app.st.doc.is_dirty());
 }
 
+/// Iso with Snap on: near an existing vertex the line runs exactly through
+/// it, in either direction; with Snap off it runs through the pointer.
+#[test]
+fn iso_snaps_to_an_existing_vertex() {
+    use crate::tools::{IsoDirSel, Tool};
+    let (mut h, _) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Iso);
+    h.app.st.tool.snap = true;
+    let cam = h.app.st.camera_matrices();
+    let visible: Vec<glam::Vec3> = {
+        let vd = &h.app.st.vd;
+        vd.verts
+            .iter()
+            .filter(|x| vd.pick.is_visible(&cam, x.pos.as_dvec3(), 0.1))
+            .map(|x| x.pos)
+            .collect()
+    };
+    let gap = |h: &Harness, v: glam::Vec3| {
+        let p = h.app.st.tool.iso_preview.as_ref().expect("a preview");
+        p.pts
+            .iter()
+            .flat_map(|l| l.windows(2))
+            .map(|w| {
+                let (a, d) = (w[0], w[1] - w[0]);
+                let t = ((v - a).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                (a + d * t).distance(v)
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
+    // A vertex inside a face: lines in both directions run through it.
+    let mut found = None;
+    for v in visible {
+        let at = h.screen_of(v) + vec2(4.0, 3.0);
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.frames(2);
+        let both = [IsoDirSel::U, IsoDirSel::V].into_iter().all(|dir| {
+            h.app.st.tool.iso_dir = dir;
+            h.app.st.on_hover_changed();
+            h.app
+                .st
+                .tool
+                .iso_preview
+                .as_ref()
+                .is_some_and(|p| p.snap.is_some() && !p.pts.is_empty())
+        });
+        if both {
+            found = Some(v);
+            break;
+        }
+    }
+    let v = found.expect("a vertex inside a face");
+    for dir in [IsoDirSel::U, IsoDirSel::V] {
+        h.app.st.tool.iso_dir = dir;
+        h.app.st.on_hover_changed();
+        let p = h.app.st.tool.iso_preview.as_ref().expect("a preview");
+        assert!(p.snap.is_some_and(|s| s.distance(v) < 1e-4), "{:?}", p.snap);
+        assert!(gap(&h, v) < 1e-3, "through the vertex: {}", gap(&h, v));
+    }
+    h.app.st.tool.snap = false;
+    let mut far = 0.0f32;
+    for dir in [IsoDirSel::U, IsoDirSel::V] {
+        h.app.st.tool.iso_dir = dir;
+        h.app.st.on_hover_changed();
+        assert!(h.app.st.tool.iso_preview.as_ref().unwrap().snap.is_none());
+        far = far.max(gap(&h, v));
+    }
+    assert!(far > 1e-2, "without snap the line follows the pointer: {far}");
+}
+
 /// A Vertex Slide drag that starts on a vertex slides that vertex alone,
 /// whatever is selected, along the edge the drag points along; dragging
 /// another way slides it along another edge from where it started. One
