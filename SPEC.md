@@ -1604,7 +1604,7 @@ leaving mesh mode.
   the one sharing no polygon with the previous one); an open boundary edge
   follows the boundary. At any other vertex (three edges where a line meets
   the side of an n-gon, a pole) it takes the edge that runs straight on,
-  within 30° and with no second edge as straight. Where the line ends at an
+  within 30° and with no second edge within 30°. Where the line ends at an
   n-gon it crosses to the n-gon's vertex straight across (within 20°, not a
   neighbour on the n-gon) and carries on along the edge that leaves the
   n-gon there straight on; the selection has no edge across the n-gon. It
@@ -1615,7 +1615,9 @@ leaving mesh mode.
   from the edge, across each quad to its opposite edge, in both directions,
   round corners of the object too. It stops at a polygon that is not a
   quad, at an open boundary, or when it closes. In vertex mode the ring's
-  vertices are selected.
+  vertices are selected. `R` selects the rings of the selected edges (or of
+  the last one clicked); with the Maya navigation preset, where Alt+click
+  orbits, use `R`.
 - **Vertices in edge mode**: mesh mode draws the vertices in edge mode too.
 - **Shortest Path**: Ctrl+click selects the shortest edge path (by length,
   ties to lower vertex indices) from the last clicked vertex or edge to the

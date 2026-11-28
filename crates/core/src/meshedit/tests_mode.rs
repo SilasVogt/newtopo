@@ -865,6 +865,28 @@ fn loop_goes_through_and_along_an_ngon() {
     assert_eq!(edge_loop(&m, gid(n, 0, 1), gid(n, 1, 1)).unwrap().len(), 5);
 }
 
+/// At a pole with two edges inside the 30° limit there is no clear way on:
+/// the loop stops instead of taking the straighter one.
+#[test]
+fn loop_stops_at_a_pole_with_two_edges_about_straight_on() {
+    let fan = |degs: [f64; 5]| {
+        let mut pts = vec![DVec3::ZERO];
+        pts.extend(degs.map(|d| {
+            let a = d.to_radians();
+            DVec3::new(a.cos(), a.sin(), 0.0)
+        }));
+        let polys = (0..5u32).map(|i| vec![0, 1 + i, 1 + (i + 1) % 5]).collect();
+        raw(pts, polys)
+    };
+    // Coming in from vertex 5 (at 180°): edges 25° and 20° off straight on.
+    let m = fan([-100.0, -25.0, 20.0, 100.0, 180.0]);
+    assert!(m.issues().is_empty(), "{:?}", m.issues());
+    assert_eq!(edge_loop(&m, 5, 0).unwrap(), vec![[0, 5]]);
+    // One edge inside the limit: the loop takes it.
+    let m = fan([-100.0, -40.0, 20.0, 100.0, 180.0]);
+    assert_eq!(sorted(edge_loop(&m, 5, 0).unwrap()), vec![[0, 3], [0, 5]]);
+}
+
 #[test]
 fn ring_runs_across_quads_and_stops_at_other_polygons() {
     // Around a cube: a ring of an edge on one side goes right round.

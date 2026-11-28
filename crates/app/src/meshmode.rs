@@ -655,9 +655,9 @@ impl AppState {
         }
     }
 
-    /// Loop (L): the loops through the selected edges (or the last one
-    /// clicked).
-    pub fn mesh_select_loops(&mut self) {
+    /// Loop (L) and Ring (R): the loops or rings through the selected
+    /// edges (or the last one clicked).
+    pub fn mesh_select_loops(&mut self, ring: bool) {
         let mut edges = self.mesh_sel_edges();
         if edges.is_empty()
             && let Some(Pick::Edge(b, e)) = self.mm.picks.last().copied()
@@ -674,7 +674,19 @@ impl AppState {
             };
             // One mesh check and adjacency build per body; seeds on a loop
             // already found are not walked again.
-            let all = me::edge_loops(&m, &es).unwrap_or_default();
+            let all = if ring {
+                // A seed on a ring already found is not walked again.
+                let mut all: Vec<[u32; 2]> = Vec::new();
+                for e in &es {
+                    let k = [e[0].min(e[1]), e[0].max(e[1])];
+                    if !all.contains(&k) {
+                        all.extend(me::edge_ring(&m, e[0], e[1]).unwrap_or_default());
+                    }
+                }
+                all
+            } else {
+                me::edge_loops(&m, &es).unwrap_or_default()
+            };
             self.combine_elements(b, &all, &[], Combine::Add);
         }
         self.on_selection_changed();

@@ -167,7 +167,7 @@ impl Cmd {
     pub fn scope(self) -> Scope {
         use Cmd::*;
         match self {
-            Connect | Grid | Slice | Iso | Cut | Weld | Collapse | Remove | Snap | Ring
+            Connect | Grid | Slice | Iso | Cut | Weld | Collapse | Remove | Snap
             | RingAlternate | LoopAlternate | CopyRules | PasteRules | PurgeDormant | AutoFill
             | Link | Symmetry | MirrorX | MirrorY | MirrorZ | SymmetryPlanes | Preview
             | Wireframe | FlatShading | ModeObject => Scope::Cad,

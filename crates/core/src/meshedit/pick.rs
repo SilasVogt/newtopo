@@ -138,15 +138,14 @@ impl Adj {
 const STRAIGHT_COS: f64 = 0.866_025_403_784_438_6;
 const JUMP_COS: f64 = 0.939_692_620_785_908_4;
 
-/// The candidate with the highest score, if that score is straight enough
-/// and no other candidate comes close to it (lower index wins exact ties
-/// only between equal candidates, which don't occur: a tie means no clear
-/// way on).
+/// The candidate with the highest score, if it is straight enough and it
+/// is the only candidate that is: with a second edge inside the limit there
+/// is no clear way on.
 fn straightest(cands: impl Iterator<Item = u32>, score: impl Fn(u32) -> f64) -> Option<u32> {
     let mut all: Vec<(f64, u32)> = cands.map(|x| (score(x), x)).collect();
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let best = *all.first()?;
-    if best.0 < STRAIGHT_COS || all.get(1).is_some_and(|s| best.0 - s.0 < 1e-6) {
+    if best.0 < STRAIGHT_COS || all.get(1).is_some_and(|s| s.0 >= STRAIGHT_COS) {
         return None;
     }
     Some(best.1)

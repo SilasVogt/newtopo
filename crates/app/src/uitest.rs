@@ -1105,6 +1105,28 @@ fn ctrl_alt_click_selects_the_edge_ring() {
     );
 }
 
+/// `R` selects the ring of the selected edge: the route to ring selection
+/// that does not need Alt+click (the Maya navigation preset orbits on it).
+#[test]
+fn r_selects_the_ring_of_the_selected_edge_in_mesh_mode() {
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    let at = edge_mid(&h, near_edge(&h));
+    h.click(at, Modifiers::NONE);
+    let one = h.app.st.mesh_sel_edges()[&b].clone();
+    assert_eq!(one.len(), 1);
+    let m = h.app.st.mm.meshes[&b].clone();
+    let mut want = newtopo_core::meshedit::edge_ring(&m, one[0][0], one[0][1]).unwrap();
+    want.iter_mut().for_each(|e| e.sort_unstable());
+    want.sort_unstable();
+    assert!(want.len() > 2);
+    h.key(Key::R, Modifiers::NONE);
+    let mut got = h.app.st.mesh_sel_edges()[&b].clone();
+    got.iter_mut().for_each(|e| e.sort_unstable());
+    got.sort_unstable();
+    assert_eq!(got, want);
+}
+
 /// Merge at Center on four selected vertices leaves one.
 #[test]
 fn merge_at_center_runs_on_the_selected_vertices() {
