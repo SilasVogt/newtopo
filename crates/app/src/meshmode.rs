@@ -5,10 +5,12 @@
 //! - Entering bakes every body's output into an editable mesh (nothing is
 //!   written yet). The first edit of a body stores its mesh in the
 //!   document, which locks the body's CAD stage until "Discard mesh edits".
-//! - Edits apply at once, each one undo step; there is no preview and no
-//!   confirmation. Changing a tool value redoes the last edit from the mesh
-//!   it started on with the new value (the step is amended, still one undo
-//!   step).
+//! - The tools with values (Relax, Space, Merge by Distance, Loop Cleanup,
+//!   Resample, Decimate) show their result as a preview with the Apply bar
+//!   of CAD editing; values update it, Apply keeps it as one undo step.
+//!   Slides, Target Merge and Merge at Center apply at once, each one undo
+//!   step. Changing a slide's value redoes the last edit from the mesh it
+//!   started on (the step is amended, still one undo step).
 //! - The CAD selection and component mode are kept aside while mesh
 //!   editing and come back on return (the two selections never mix).
 //! - Mesh-mode selection uses the shared `Selection`: vertices and edges as
@@ -128,6 +130,13 @@ impl MeshTool {
                 | MeshTool::Resample
                 | MeshTool::Decimate
         )
+    }
+
+    /// Shows its result as a preview with the Apply bar (SPEC §9.5.14): the
+    /// tools that run on the selection with values to tune. Slides, Target
+    /// Merge and Merge at Center are the edit themselves.
+    pub fn previews(self) -> bool {
+        self.instant() && self != MeshTool::MergeAtCenter
     }
 
     /// Has the "Stay on CAD surface" option.
@@ -322,6 +331,13 @@ pub struct MeshState {
     pub picks: Vec<Pick>,
     pub merge_from: Option<(BodyId, u32)>,
     pub slide: Option<SlideDrag>,
+    /// What the open preview's bar says (tool and result).
+    pub preview_note: Option<String>,
+    /// The selection when the preview opened; Discard puts it back.
+    pub preview_sel: Option<Selection>,
+    /// Tools whose edits the open preview holds: the problem report logs
+    /// them when the preview is applied (a discarded edit never happened).
+    pub preview_log: Vec<&'static str>,
 }
 
 impl AppState {
@@ -337,7 +353,13 @@ impl AppState {
             return;
         }
         match m {
-            EditMode::Cad => self.leave_mesh_mode(),
+            EditMode::Cad => {
+                if self.doc.in_preview() {
+                    self.toast(ToastKind::Info, S::PREVIEW_PENDING);
+                    return;
+                }
+                self.leave_mesh_mode()
+            }
             EditMode::Mesh => {
                 if !self.doc.has_scene() {
                     self.toast(ToastKind::Info, S::TOAST_MESH_NO_SCENE);
@@ -1183,7 +1205,22 @@ impl AppState {
             rev: 0,
             stepped: false,
         };
+        // A tool with values shows its result as a preview: nothing is
+        // kept until Apply. Run while a preview is open, it joins it.
+        let opens = t.previews() && !self.doc.in_preview();
+        if opens {
+            self.mm.preview_sel = Some(self.sel.clone());
+            self.mm.preview_note = None;
+            self.doc.begin_preview();
+        }
         self.mesh_apply(op, false);
+        if opens {
+            // Refused, or nothing changed: no preview.
+            self.doc.close_empty_preview();
+            if !self.doc.in_preview() {
+                self.mm.preview_sel = None;
+            }
+        }
     }
 
     /// Compute `op` from its starting meshes and store the results: a new
@@ -1265,7 +1302,11 @@ impl AppState {
                 // The problem report logs each mesh edit once, when it
                 // makes its undo step (live value changes amend that step).
                 if made && !op.stepped {
-                    self.session.mesh_edit(op.tool.title(), Outcome::Applied);
+                    if self.doc.in_preview() {
+                        self.mm.preview_log.push(op.tool.title());
+                    } else {
+                        self.session.mesh_edit(op.tool.title(), Outcome::Applied);
+                    }
                 }
                 op.stepped = amend || made;
             }
@@ -1297,14 +1338,17 @@ impl AppState {
             }
         }
         self.mm.picks.clear();
-        if !amend {
-            let msg: Vec<String> = results
-                .iter()
-                .map(|(_, o)| o.report.message.clone())
-                .collect();
-            if !msg.is_empty() {
-                self.toast(ToastKind::Info, msg.join(" · "));
-            }
+        let msg: Vec<String> = results
+            .iter()
+            .map(|(_, o)| o.report.message.clone())
+            .collect();
+        if self.doc.in_preview() {
+            // The bar says what the preview holds, with its live values.
+            let mut note = vec![op.tool.title().to_owned()];
+            note.extend(msg);
+            self.mm.preview_note = Some(note.join(" · "));
+        } else if !amend && !msg.is_empty() {
+            self.toast(ToastKind::Info, msg.join(" · "));
         }
         if let Some(r) = refusals.first() {
             self.toast(ToastKind::Warn, r.clone());
@@ -1600,12 +1644,16 @@ impl AppState {
     }
 
     /// Esc in mesh mode: a slide drag, then the first Target Merge pick,
-    /// then the tool. True if something was cancelled.
+    /// then an open preview, then the tool. True if something was cancelled.
     pub fn mesh_cancel(&mut self) -> bool {
         if self.mm.slide.take().is_some() {
             return true;
         }
         if self.mm.merge_from.take().is_some() {
+            return true;
+        }
+        if self.doc.in_preview() {
+            self.discard_preview();
             return true;
         }
         if self.mm.tool != MeshTool::Select {
@@ -1617,6 +1665,9 @@ impl AppState {
 
     /// Discard the mesh edits of the selected objects (one undo step).
     pub fn mesh_discard(&mut self) {
+        if self.blocked_by_preview() {
+            return;
+        }
         let bodies: Vec<BodyId> = self.sel.bodies(self.mode).into_iter().collect();
         let edited: Vec<BodyId> = self
             .doc
@@ -2153,7 +2204,14 @@ impl AppState {
                 kit::checkbox(ui, &mut p.protect_corners, S::MESH_PROTECT_CORNERS)
                     .on_hover_text(S::MESH_PROTECT_CORNERS_TIP);
             }
-            if t.instant() || matches!(t, MeshTool::VertexSlide | MeshTool::EdgeSlide) {
+            if t.previews() {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(S::MESH_PREVIEW_NOTE)
+                        .small()
+                        .color(pal.text_dim),
+                );
+            } else if matches!(t, MeshTool::VertexSlide | MeshTool::EdgeSlide) {
                 ui.add_space(2.0);
                 ui.label(RichText::new(S::MESH_LIVE_NOTE).small().color(pal.text_dim));
             }
@@ -2161,10 +2219,10 @@ impl AppState {
                 ui.add_space(4.0);
                 if ui
                     .add(
-                        egui::Button::new(format!("Apply {} again", t.title()))
+                        egui::Button::new(format!("Run {} again", t.title()))
                             .min_size(vec2(0.0, 26.0)),
                     )
-                    .on_hover_text("Run it once more on the current selection (a new undo step)")
+                    .on_hover_text("Run it once more on the current selection")
                     .clicked()
                 {
                     self.mesh_run(t, None);

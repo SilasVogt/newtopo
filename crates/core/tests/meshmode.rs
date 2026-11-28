@@ -328,10 +328,47 @@ fn invalid_meshes_are_refused() {
     assert!(s.set_meshes(vec![(b, Some(bad))]).is_err());
     assert!(s.set_meshes(vec![(BodyId(77), None)]).is_err());
     assert!(!s.has_mesh_edits(b));
-    // No mesh while a CAD preview is open.
+}
+
+/// Mesh edits in a preview are provisional: live values amend them, cancel
+/// puts everything back, commit keeps them as one undo step.
+#[test]
+fn mesh_edits_in_a_preview_are_provisional() {
+    let (mut s, b) = gridded_box();
+    let m = s.editable_mesh(b).unwrap();
+    let ring = edge_loop(&m, m.edges()[40].0, m.edges()[40].1).unwrap();
+    let steps_before = s.can_undo();
+    // Cancel: nothing is left, and no undo step.
     s.begin_preview();
-    let m = (*s.editable_mesh(b).unwrap()).clone();
-    assert!(s.set_meshes(vec![(b, Some(m))]).is_err());
+    let moved = jitter(&m, &ring);
+    assert!(s.set_meshes(vec![(b, Some(moved.clone()))]).unwrap());
+    assert!(s.has_mesh_edits(b));
+    assert!(s.can_amend_meshes(), "live values work in a preview");
+    s.amend_meshes(vec![(b, Some(jitter(&moved, &ring)))])
+        .unwrap();
+    s.cancel_preview();
+    assert!(!s.has_mesh_edits(b));
+    assert_eq!(s.can_undo(), steps_before);
+    // Commit: one undo step for the edit and its amendment.
+    s.begin_preview();
+    assert!(s.set_meshes(vec![(b, Some(moved.clone()))]).unwrap());
+    let again = jitter(&moved, &ring);
+    s.amend_meshes(vec![(b, Some(again.clone()))]).unwrap();
+    s.commit_preview();
+    assert_eq!(*s.editable_mesh(b).unwrap(), again);
+    assert!(s.undo());
+    assert!(!s.has_mesh_edits(b));
+    assert_eq!(s.can_undo(), steps_before);
+}
+
+/// A valid mesh that differs from `m`: the ring's first vertex moved a
+/// little along its edge.
+fn jitter(m: &EditMesh, ring: &[[u32; 2]]) -> EditMesh {
+    let mut out = m.clone();
+    let [a, b] = ring[0];
+    let (pa, pb) = (m.positions[a as usize], m.positions[b as usize]);
+    out.positions[a as usize] = pa + (pb - pa) * 0.1;
+    out
 }
 
 #[test]

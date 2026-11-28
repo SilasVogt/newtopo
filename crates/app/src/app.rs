@@ -863,8 +863,22 @@ impl AppState {
         let Some(scene) = self.doc.scene.as_mut() else {
             return;
         };
+        let mesh = params.mesh;
         let vd = crate::docstate::guard(|| {
-            scene.with_preview_base(|s| crate::viewdata::from_scene(s, &params))
+            scene.with_preview_base(|s| {
+                if mesh {
+                    // Mesh editing: the meshes as they were, drawn like
+                    // the "after" half.
+                    let before: std::collections::BTreeMap<_, _> = s
+                        .body_ids()
+                        .into_iter()
+                        .filter_map(|b| Some((b, s.editable_mesh(b).ok()?)))
+                        .collect();
+                    crate::viewdata::from_meshes(s, &before, &params)
+                } else {
+                    crate::viewdata::from_scene(s, &params)
+                }
+            })
         })
         .ok()
         .flatten();
@@ -1036,11 +1050,15 @@ impl AppState {
         let pal = self.pal;
         let rect = self.view.rect;
         // Above the tool status pill at the bottom centre.
-        let bottom = self
+        let mut bottom = self
             .view
             .chip_rect
             .map(|c| c.top() - 10.0)
             .unwrap_or(rect.bottom() - 16.0);
+        if self.in_mesh_mode() {
+            // Clear of the "Destructive editing" badge in the corner.
+            bottom = bottom.min(rect.bottom() - 56.0);
+        }
         let mut apply = false;
         let mut discard = false;
         egui::Area::new(egui::Id::new("preview-bar"))
@@ -1066,7 +1084,13 @@ impl AppState {
                                     .font(theme::medium(13.5))
                                     .color(pal.accent),
                             );
-                            ui.label(RichText::new(S::PREVIEW_NOTE).small().color(pal.text_dim));
+                            let note = self
+                                .mm
+                                .preview_note
+                                .clone()
+                                .filter(|_| self.in_mesh_mode())
+                                .unwrap_or_else(|| S::PREVIEW_NOTE.to_owned());
+                            ui.label(RichText::new(note).small().color(pal.text_dim));
                             ui.add_space(10.0);
                             let on = self.view.compare;
                             if ui
@@ -1119,7 +1143,16 @@ impl AppState {
             let _action = crate::report::crash::action(S::PREVIEW_APPLY);
             self.session.event("apply_preview");
             self.doc.commit_preview();
+            // A mesh tool's live values end with its preview.
+            self.mm.last = None;
+            for tool in std::mem::take(&mut self.mm.preview_log) {
+                self.session
+                    .mesh_edit(tool, crate::report::Outcome::Applied);
+            }
         }
+        self.mm.preview_log.clear();
+        self.mm.preview_note = None;
+        self.mm.preview_sel = None;
         self.end_compare();
     }
 
@@ -1130,7 +1163,22 @@ impl AppState {
             self.session.event("discard_preview");
             self.doc.cancel_preview();
             self.toast(ToastKind::Info, S::PREVIEW_DISCARDED);
+            if self.in_mesh_mode() {
+                // The meshes are as before, so the selection the preview
+                // started with fits again.
+                self.mm.last = None;
+                self.mm.slide = None;
+                self.ensure_meshes();
+                if let Some(sel) = self.mm.preview_sel.take() {
+                    self.sel = sel;
+                    self.on_selection_changed();
+                }
+                self.invalidate_view();
+            }
         }
+        self.mm.preview_log.clear();
+        self.mm.preview_note = None;
+        self.mm.preview_sel = None;
         self.end_compare();
     }
 

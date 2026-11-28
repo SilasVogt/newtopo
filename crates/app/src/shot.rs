@@ -579,6 +579,17 @@ fn mesh_scenarios() -> Vec<(&'static str, Setup, Vec<Vec<Event>>)> {
             frames(8),
         ),
         (
+            "35-mesh-relax-compare.png",
+            Box::new(|a: &mut App| {
+                jagged(a);
+                a.st.mm.params.relax_iterations = 10;
+                a.st.mesh_pick_tool(crate::meshmode::MeshTool::Relax);
+                a.st.view.compare = true;
+                full_tool_panel(a);
+            }),
+            frames(8),
+        ),
+        (
             "34-mesh-light-loop-cleanup.png",
             Box::new(|a: &mut App| {
                 a.st.set_theme("Paper (light)");
