@@ -1813,20 +1813,25 @@ pub fn iso_walk_within(
         value,
         seed: None,
     }];
-    let mut queue = vec![(face, dir, value)];
     let key = |f: FaceId, d: IsoDir, v: f64| (f, d == IsoDir::U, (v * 1e6).round() as i64);
     let mut seen = std::collections::HashSet::new();
     seen.insert(key(face, dir, value));
-    // The walk must end, so a face takes one line per direction. Coming
-    // back to a face at another value is never a second line that anyone
-    // meant: it happens when neighbouring faces' parameter directions are
-    // turned against each other by less than the 15° match (coplanar faces
-    // of a gear's teeth, say). The line then bends a little at every
-    // crossing, zigzags between two faces at a new value each time, and
-    // the walk would never repeat a key (the app froze).
-    let mut on_face = std::collections::HashSet::new();
-    on_face.insert((face, dir == IsoDir::U));
-    while let Some((f, d, v)) = queue.pop() {
+    // The walk must end. A line may reach a face twice at different values
+    // (a line across a boss crosses its ring fillet on both sides), but it
+    // never comes back to a face it already ran through on its own way
+    // from the start: that happens when neighbouring faces' parameter
+    // directions are turned against each other by less than the 15° match
+    // (coplanar faces of a gear's teeth, say). The line then bends a little
+    // at every crossing, zigzags between two faces at a new value each
+    // time, and the walk would never repeat a key (the app froze). So each
+    // piece carries the (face, direction) pairs on its way, which bounds
+    // every way by the number of faces; the cap on the number of pieces
+    // bounds the walk as a whole.
+    type Way = std::rc::Rc<Vec<(FaceId, bool)>>;
+    let max_pieces = 8 * ctx.topo.faces.len() + 8;
+    let start: Way = std::rc::Rc::new(vec![(face, dir == IsoDir::U)]);
+    let mut queue = vec![(face, dir, value, start)];
+    while let Some((f, d, v, way)) = queue.pop() {
         let fg = ctx.face(f);
         let di = if d == IsoDir::U { 0 } else { 1 };
         let abs = eval::lines::iso_abs(fg, di, v);
@@ -1887,7 +1892,8 @@ pub fn iso_walk_within(
                         let val = if ci2 == 0 { uv2.x } else { uv2.y };
                         let nv = eval::lines::iso_norm(fg2, ci2, val);
                         let k = key(f2, nd, nv);
-                        if seen.contains(&k) || !on_face.insert((f2, nd == IsoDir::U)) {
+                        let step = (f2, nd == IsoDir::U);
+                        if way.contains(&step) || out.len() >= max_pieces {
                             break;
                         }
                         if seen.insert(k) {
@@ -1898,7 +1904,9 @@ pub fn iso_walk_within(
                                 value: nv,
                                 seed: None,
                             });
-                            queue.push((f2, nd, nv));
+                            let mut next = (*way).clone();
+                            next.push(step);
+                            queue.push((f2, nd, nv, std::rc::Rc::new(next)));
                         }
                         break;
                     }
