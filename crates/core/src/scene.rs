@@ -184,6 +184,19 @@ impl Scene {
         if doc.body(id).is_some() {
             bail!("body id {id} is already in the scene");
         }
+        // The body goes into every stored snapshot, in the document's unit.
+        // A snapshot that holds objects in another unit (only possible
+        // after `set_document` swapped in a document without them) can't
+        // take it: its objects would change size.
+        if self
+            .snapshots()
+            .any(|s| !s.bodies.is_empty() && s.settings.units != doc.settings.units)
+        {
+            bail!(
+                "the undo history holds objects in another unit than the scene's {}",
+                doc.settings.units
+            );
+        }
         let layer = match &attrs.layer {
             Some(name) => match doc.layers.iter().find(|l| &l.name == name) {
                 Some(l) => l.id,
@@ -1334,7 +1347,7 @@ mod import_history_tests {
     fn a_preview_layer_never_takes_the_id_of_a_layer_in_set_aside_history() {
         let k = Arc::new(newtopo_kernel::mock::MockKernel::default());
         let mut scene = Scene::new(k.clone());
-        let out = scene.apply(Op::CreateLayer { name: "Old".into() }).unwrap();
+        scene.apply(Op::CreateLayer { name: "Old".into() }).unwrap();
         let old = scene
             .doc()
             .layers
@@ -1342,7 +1355,6 @@ mod import_history_tests {
             .find(|l| l.name == "Old")
             .unwrap()
             .id;
-        let _ = out;
         scene
             .apply(Op::SetLayerVisible {
                 layer: old,
@@ -1386,6 +1398,29 @@ mod import_history_tests {
             })
             .unwrap();
         assert_eq!(scene.doc().next_id, next);
+    }
+
+    /// History that holds objects in another unit refuses an import
+    /// instead of relabelling them.
+    #[test]
+    fn an_import_is_refused_when_history_holds_objects_in_another_unit() {
+        let k = Arc::new(newtopo_kernel::mock::MockKernel::default());
+        let mut scene = Scene::new(k.clone());
+        let a = import(&mut scene, &k, None);
+        scene.try_set_document(Document::default()).unwrap();
+        scene.apply(Op::SetUnits { units: "m".into() }).unwrap();
+        let before = scene.doc().clone();
+        let r = scene.add_kernel_body(
+            k.add_box([1.0, 1.0, 1.0].into()),
+            Default::default(),
+            Default::default(),
+            None,
+        );
+        assert!(r.unwrap_err().to_string().contains("another unit"));
+        assert_eq!(*scene.doc(), before);
+        while scene.undo() {}
+        assert!(scene.doc().body(a).is_some());
+        assert_eq!(scene.doc().settings.units, "mm");
     }
 
     #[test]
