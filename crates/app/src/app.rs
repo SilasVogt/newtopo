@@ -1259,6 +1259,8 @@ impl AppState {
             Remove => self.remove_selected(),
             Snap => {
                 self.tool.snap = !self.tool.snap;
+                // The Iso preview depends on it.
+                self.on_hover_changed();
                 let msg = if self.tool.snap {
                     "Snap on"
                 } else {

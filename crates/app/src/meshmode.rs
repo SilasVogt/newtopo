@@ -1427,11 +1427,9 @@ impl AppState {
         // A drag that starts on a vertex slides that vertex alone, unless
         // it is one of several selected vertices (then they all slide).
         let alone = grab.filter(|(b, v)| {
-            !(self.mode == Mode::Vertex
-                && self
-                    .mesh_sel_verts()
-                    .get(b)
-                    .is_some_and(|s| s.len() > 1 && s.contains(v)))
+            let sel = self.mesh_sel_verts();
+            let several = sel.values().map(Vec::len).sum::<usize>() > 1;
+            !(self.mode == Mode::Vertex && several && sel.get(b).is_some_and(|s| s.contains(v)))
         });
         let inputs = match alone {
             Some((b, v)) => {

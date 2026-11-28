@@ -314,7 +314,7 @@ fn tri(verts: Vec<u32>) -> EditPolygon {
     }
 }
 
-fn raw(positions: Vec<DVec3>, polys: Vec<Vec<u32>>) -> EditMesh {
+pub(super) fn raw(positions: Vec<DVec3>, polys: Vec<Vec<u32>>) -> EditMesh {
     EditMesh {
         pinned: vec![false; positions.len()],
         positions,

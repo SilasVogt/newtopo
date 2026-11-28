@@ -3,7 +3,7 @@
 //! Space, Target Merge and "Stay on CAD surface".
 
 use super::synth::*;
-use super::tests::{assert_outcome, assert_sound};
+use super::tests::{assert_outcome, assert_sound, raw};
 use super::work::{VClass, Work};
 use super::*;
 use glam::DVec3;
@@ -514,6 +514,38 @@ fn target_merge_of_a_corner_when_not_protected() {
             c.pinned.iter().filter(|&&x| x).count()
         );
     }
+}
+
+/// An unprotected corner still can't shrink a closed feature loop below
+/// three vertices: a fan of six triangles round a pinned centre, with one
+/// triangle's three edges hard.
+#[test]
+fn unprotected_corner_merge_keeps_a_feature_loop_of_three() {
+    let mut pts = vec![DVec3::ZERO];
+    pts.extend((0..6).map(|i| {
+        let a = i as f64 * std::f64::consts::FRAC_PI_3;
+        DVec3::new(a.cos(), a.sin(), 0.0)
+    }));
+    let polys = (0..6u32).map(|i| vec![0, 1 + i, 1 + (i + 1) % 6]).collect();
+    let mut m = raw(pts, polys);
+    m.pinned[0] = true;
+    let hard = EdgeFlags {
+        hard: true,
+        ..EdgeFlags::NONE
+    };
+    m.flagged = [(0, 1), (0, 2), (1, 2)]
+        .map(|(a, b)| FlaggedEdge { a, b, flags: hard })
+        .to_vec();
+    let p = TargetMergeParams {
+        protect_corners: false,
+        ..Default::default()
+    };
+    for to in [1, 2] {
+        let e = target_merge(&m, 0, to, &p).unwrap_err();
+        assert!(e.reason.contains("feature loop"), "{}", e.reason);
+    }
+    // Off the loop the centre merges like any vertex.
+    assert!(target_merge(&m, 0, 4, &p).is_ok());
 }
 
 /// A 4 × 4 plate slit along row 2 from the left border to x = 2: the

@@ -1690,7 +1690,8 @@ their curve into a curve neighbour, corners and pinned vertices never; the
 result must stay valid). **Protect corners** (parameter, on; the app's
 checkbox is off by default) is the explicit override for corners: off, a
 corner merges into the picked neighbour like a free vertex, and if it was
-pinned the neighbour is pinned in its place. The refusal names the option. Vertices that share no polygon are welded
+pinned the neighbour is pinned in its place. A closed feature loop still
+keeps at least three vertices. The refusal names the option. Vertices that share no polygon are welded
 (Merge by Distance's weld rules, §9.5.7), for example to zip up a slit:
 the first vertex moves onto the second, which survives whatever the role
 order of §9.5.7 would pick. Moving it reshapes its polygons, so they are

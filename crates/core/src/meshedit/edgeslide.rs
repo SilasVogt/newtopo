@@ -227,6 +227,19 @@ pub fn target_merge(
         return weld(mesh, &w, from, to, p);
     }
     let free_corner = !p.protect_corners && w.vclass(from) == VClass::Corner;
+    // An unprotected corner still may not shrink a closed feature loop
+    // below three vertices (SPEC §9.5.2): that happens when it merges along
+    // a feature edge and both ends have a feature edge to the same vertex.
+    if free_corner
+        && w.is_feature(from, to)
+        && w.neighbors(from).into_iter().any(|x| {
+            x != to && w.is_feature(from, x) && w.neighbors(to).contains(&x) && w.is_feature(to, x)
+        })
+    {
+        return Err(Refusal::new(format!(
+            "Can't merge vertex {from}: a feature loop would get fewer than three vertices"
+        )));
+    }
     if !free_corner && !w.merge_allowed(from, to) {
         let why = match w.vclass(from) {
             VClass::Corner => {
