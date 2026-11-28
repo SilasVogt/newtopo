@@ -1609,6 +1609,16 @@ impl AppState {
             let b = Binding::new(key, mods);
             if let Some((cmd, double)) = self.dispatcher.press_ex(&self.keymap, b, self.time) {
                 if double {
+                    // A double command of the other editing mode ("every
+                    // other in ring" in mesh mode): the single command's
+                    // result stands.
+                    use crate::commands::Scope;
+                    if matches!(
+                        (cmd.scope(), self.in_mesh_mode()),
+                        (Scope::Cad, true) | (Scope::Mesh, false)
+                    ) {
+                        continue;
+                    }
                     // The first press already ran the single command: undo
                     // its selection change so the double command starts fresh.
                     if let Some(prev) = self.sel_before_key.take() {

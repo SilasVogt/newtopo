@@ -323,6 +323,7 @@ fn weld(
         &VertexScope::Vertices(vec![from, to]),
         &params,
         Some(to),
+        super::merge::Welds::Any,
     )
     .map_err(|r| Refusal::new(format!("Can't weld them: {}", r.reason)))?;
     let merged = out.vertex_map[from as usize].is_none();

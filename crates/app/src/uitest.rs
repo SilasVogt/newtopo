@@ -1127,6 +1127,21 @@ fn r_selects_the_ring_of_the_selected_edge_in_mesh_mode() {
     assert_eq!(got, want);
 }
 
+/// `R` twice in quick succession: "every other in ring" belongs to CAD
+/// editing, so in mesh mode the ring of the first press stays selected.
+#[test]
+fn r_twice_keeps_the_ring_in_mesh_mode() {
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    let at = edge_mid(&h, near_edge(&h));
+    h.click(at, Modifiers::NONE);
+    h.key(Key::R, Modifiers::NONE);
+    let ring = h.app.st.mesh_sel_edges()[&b].clone();
+    assert!(ring.len() > 2);
+    h.key(Key::R, Modifiers::NONE);
+    assert_eq!(h.app.st.mesh_sel_edges()[&b], ring);
+}
+
 /// Merge at Center on four selected vertices leaves one.
 #[test]
 fn merge_at_center_runs_on_the_selected_vertices() {

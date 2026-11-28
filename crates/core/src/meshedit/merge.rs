@@ -108,7 +108,7 @@ pub fn merge_by_distance(
     scope: &VertexScope,
     p: &MergeParams,
 ) -> Result<EditOutcome, Refusal> {
-    merge_preferring(mesh, scope, p, None)
+    merge_preferring(mesh, scope, p, None, Welds::Any)
 }
 
 /// Merge at Center: merge the given vertices into one at their average
@@ -137,7 +137,11 @@ pub fn merge_at_center(
         |(lo, hi), p| (lo.min(*p), hi.max(*p)),
     );
     let span = (hi - lo).length();
-    let out = merge_by_distance(
+    // Welds of free vertices only: with a distance that spans the selection
+    // the weld exemption of Merge by Distance (a vertex that shares no
+    // polygon with the survivor "moves less than the merge distance") would
+    // let a feature-curve vertex or a corner merge off its curve.
+    let out = merge_preferring(
         mesh,
         &VertexScope::Vertices(vs.clone()),
         &MergeParams {
@@ -148,8 +152,15 @@ pub fn merge_at_center(
             preserve,
             ..MergeParams::default()
         },
+        None,
+        Welds::FreeOnly,
     )?;
-    if out.mesh.positions.len() == mesh.positions.len() {
+    // Merged: fewer of the selected vertices are left than were selected.
+    let left: BTreeSet<u32> = vs
+        .iter()
+        .filter_map(|&v| out.vertex_map[v as usize])
+        .collect();
+    if left.len() == vs.len() {
         let why =
             out.report.skipped.first().cloned().unwrap_or_else(|| {
                 "the mesh would fold, change its topology or lose a feature".into()
@@ -167,6 +178,7 @@ pub(crate) fn merge_preferring(
     scope: &VertexScope,
     p: &MergeParams,
     prefer: Option<u32>,
+    welds: Welds,
 ) -> Result<EditOutcome, Refusal> {
     check_input(mesh)?;
     if !(p.distance > 0.0 && p.distance.is_finite()) {
@@ -201,7 +213,7 @@ pub(crate) fn merge_preferring(
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut skipped_total = 0;
     for _ in 0..MAX_ROUNDS {
-        let clusters = clusters(&w, &in_scope, with_unselected, p, prefer);
+        let clusters = clusters(&w, &in_scope, with_unselected, p, prefer, welds);
         if clusters.is_empty() {
             break;
         }
@@ -306,8 +318,20 @@ fn shares_polygon(w: &Work, a: u32, b: u32) -> bool {
         .any(|&q| w.polys[q as usize].verts.contains(&b))
 }
 
+/// Which vertices may be welded to a survivor they share no polygon with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Welds {
+    /// Any vertex that is not pinned (Merge by Distance: the distance is
+    /// small, the vertex hardly moves).
+    Any,
+    /// Free vertices only (Merge at Center: the distance spans the
+    /// selection, so feature-curve vertices and corners keep to the rules
+    /// of a merge inside the surface).
+    FreeOnly,
+}
+
 /// May `u` merge into the survivor `s` (feature rules and mode)?
-fn may_join(w: &Work, u: u32, s: u32, mode: MergeMode) -> bool {
+fn may_join(w: &Work, u: u32, s: u32, mode: MergeMode, welds: Welds) -> bool {
     if w.pinned[u as usize] {
         return false;
     }
@@ -326,7 +350,7 @@ fn may_join(w: &Work, u: u32, s: u32, mode: MergeMode) -> bool {
         // A weld across a crack or of a duplicate: any vertex but a pinned
         // one; it moves less than the merge distance and its feature edges
         // carry over to the survivor.
-        true
+        welds == Welds::Any || w.vclass(u) == VClass::Free
     }
 }
 
@@ -336,6 +360,7 @@ fn clusters(
     with_unselected: bool,
     p: &MergeParams,
     prefer: Option<u32>,
+    welds: Welds,
 ) -> Vec<Cluster> {
     let d = p.distance;
     let nv = w.pos.len();
@@ -388,7 +413,7 @@ fn clusters(
             if taken[u as usize]
                 || w.pos[u as usize].distance(ps) >= d
                 || !(in_s(u) || in_s(s))
-                || !may_join(w, u, s, p.mode)
+                || !may_join(w, u, s, p.mode, welds)
                 // Unconnected never collapses a polygon, also not one that
                 // two members share.
                 || p.mode == MergeMode::Unconnected

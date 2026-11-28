@@ -4,10 +4,12 @@
 //! - **Edge loop**: from an edge, walk straight on through every vertex with
 //!   exactly four edges that is inside the surface (the next edge is the
 //!   one that shares no polygon with the edge it came from); a boundary
-//!   edge follows the open boundary instead. At any other vertex the walk
+//!   edge follows the open boundary instead, and a line from inside the
+//!   surface stops at an open boundary. At any other vertex the walk
 //!   takes the edge that runs straight on (within 30°), and where it ends
 //!   at an n-gon it crosses to the vertex straight across (within 20°) and
-//!   carries on along the edge that leaves the n-gon there. It stops when
+//!   carries on along the edge that leaves the n-gon there (both only if
+//!   the walk back takes the same way). It stops when
 //!   there is no such way on, or when it comes back to the start.
 //! - **Edge ring**: from an edge, cross each quad to its opposite edge.
 //! - **Shortest path**: Dijkstra over edge lengths, ties broken by the
@@ -54,7 +56,21 @@ impl Adj {
 
     /// The edge after `prev`→`v` on a loop, as `(from, to)`, if the loop
     /// continues. `from` is `v` except after a jump across an n-gon.
+    ///
+    /// A loop is the same whichever of its edges it is started from: a way
+    /// on that is judged by angles counts only if the walk back from it
+    /// takes the same way.
     fn next(&self, m: &EditMesh, prev: u32, v: u32) -> Option<(u32, u32)> {
+        let (from, to, by_angle) = self.next_one_way(m, prev, v)?;
+        if by_angle && self.next_one_way(m, to, from).map(|(a, b, _)| (a, b)) != Some((v, prev)) {
+            return None;
+        }
+        Some((from, to))
+    }
+
+    /// [`Adj::next`] seen from one side only; the flag says that the way on
+    /// was chosen by angles (not by the mesh's connectivity).
+    fn next_one_way(&self, m: &EditMesh, prev: u32, v: u32) -> Option<(u32, u32, bool)> {
         let nb = &self.nbrs[v as usize];
         if self.is_boundary(prev, v) {
             // Follow the open boundary.
@@ -63,7 +79,7 @@ impl Adj {
                 .copied()
                 .filter(|&x| x != prev && self.is_boundary(v, x))
                 .collect();
-            return (others.len() == 1).then(|| (v, others[0]));
+            return (others.len() == 1).then(|| (v, others[0], false));
         }
         if nb.len() == 4 && !nb.iter().any(|&x| self.is_boundary(v, x)) {
             let beside: BTreeSet<u32> = self
@@ -73,8 +89,13 @@ impl Adj {
                 .collect();
             let straight: Vec<u32> = nb.iter().copied().filter(|x| !beside.contains(x)).collect();
             if straight.len() == 1 {
-                return Some((v, straight[0]));
+                return Some((v, straight[0], false));
             }
+        }
+        // A line that comes from inside the surface stops at an open
+        // boundary: it never turns onto the boundary.
+        if nb.iter().any(|&x| self.is_boundary(v, x)) {
+            return None;
         }
         // Any other vertex (three edges where a line meets the side of an
         // n-gon, a pole): the edge that runs straight on, if there is one.
@@ -83,7 +104,7 @@ impl Adj {
         if let Some(x) = straightest(nb.iter().copied().filter(|&x| x != prev), |x| {
             dir.dot((pos(x) - pos(v)).normalize_or_zero())
         }) {
-            return Some((v, x));
+            return Some((v, x, true));
         }
         // The line ends at an n-gon: carry on from the vertex straight
         // across it, along the edge that leaves it straight on.
@@ -110,7 +131,7 @@ impl Adj {
                     self.nbrs[w as usize]
                         .iter()
                         .copied()
-                        .filter(|x| !pv.contains(x)),
+                        .filter(|x| !pv.contains(x) && !self.is_boundary(w, *x)),
                     |x| to.dot((pos(x) - pos(w)).normalize_or_zero()),
                 ) else {
                     continue;
@@ -120,7 +141,7 @@ impl Adj {
                 }
             }
         }
-        across.map(|(_, w, x)| (w, x))
+        across.map(|(_, w, x)| (w, x, true))
     }
 
     fn vert_polys(&self, m: &EditMesh, v: u32) -> BTreeSet<u32> {
@@ -221,6 +242,32 @@ pub fn edge_ring(mesh: &EditMesh, a: u32, b: u32) -> Result<Vec<[u32; 2]>, Refus
     let adj = Adj::new(mesh);
     count(1, 0);
     check_edge(mesh, &adj, a, b)?;
+    Ok(walk_ring(mesh, &adj, a, b))
+}
+
+/// The edge rings through several edges, one after another (each as
+/// [`edge_ring`] gives it). The mesh is checked and its adjacency built
+/// once; a seed already on a ring found earlier is not walked again, and
+/// seeds that are not edges of the mesh are skipped.
+pub fn edge_rings(mesh: &EditMesh, seeds: &[[u32; 2]]) -> Result<Vec<[u32; 2]>, Refusal> {
+    check_input(mesh)?;
+    let adj = Adj::new(mesh);
+    count(1, 0);
+    let mut done: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut out = Vec::new();
+    for &[a, b] in seeds {
+        if done.contains(&ekey(a, b)) || check_edge(mesh, &adj, a, b).is_err() {
+            continue;
+        }
+        let r = walk_ring(mesh, &adj, a, b);
+        done.extend(r.iter().map(|&[x, y]| (x, y)));
+        out.extend(r);
+    }
+    Ok(out)
+}
+
+/// The ring through the (checked) edge `a`-`b`.
+fn walk_ring(mesh: &EditMesh, adj: &Adj, a: u32, b: u32) -> Vec<[u32; 2]> {
     let start = ekey(a, b);
     let mut seen: BTreeSet<(u32, u32)> = BTreeSet::from([start]);
     // Cross polygon `p` from the edge `e`: the opposite edge, if `p` is a quad.
@@ -271,7 +318,7 @@ pub fn edge_ring(mesh: &EditMesh, a: u32, b: u32) -> Result<Vec<[u32; 2]>, Refus
     if let Some(fwd) = sides.first() {
         out.extend(fwd.iter().map(|&(x, y)| [x, y]));
     }
-    Ok(out)
+    out
 }
 
 /// The loop through the (checked) edge `a`-`b`.

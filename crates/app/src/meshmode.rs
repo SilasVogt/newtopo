@@ -624,7 +624,7 @@ impl AppState {
         if self.mode == Mode::Face {
             self.toast(
                 ToastKind::Info,
-                "Loop selection works in vertex and edge mode.",
+                "Loop and ring selection work in vertex and edge mode.",
             );
             return;
         }
@@ -675,18 +675,11 @@ impl AppState {
             // One mesh check and adjacency build per body; seeds on a loop
             // already found are not walked again.
             let all = if ring {
-                // A seed on a ring already found is not walked again.
-                let mut all: Vec<[u32; 2]> = Vec::new();
-                for e in &es {
-                    let k = [e[0].min(e[1]), e[0].max(e[1])];
-                    if !all.contains(&k) {
-                        all.extend(me::edge_ring(&m, e[0], e[1]).unwrap_or_default());
-                    }
-                }
-                all
+                me::edge_rings(&m, &es)
             } else {
-                me::edge_loops(&m, &es).unwrap_or_default()
-            };
+                me::edge_loops(&m, &es)
+            }
+            .unwrap_or_default();
             self.combine_elements(b, &all, &[], Combine::Add);
         }
         self.on_selection_changed();

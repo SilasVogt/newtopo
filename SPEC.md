@@ -1605,12 +1605,16 @@ leaving mesh mode.
   selection). The loop walks straight on through
   every vertex inside the surface with exactly four edges (the next edge is
   the one sharing no polygon with the previous one); an open boundary edge
-  follows the boundary. At any other vertex (three edges where a line meets
-  the side of an n-gon, a pole) it takes the edge that runs straight on,
-  within 30° and with no second edge within 30°. Where the line ends at an
+  follows the boundary, and a line that comes from inside the surface
+  stops at an open boundary (it never turns onto it). At any other vertex
+  (three edges where a line meets the side of an n-gon, a pole) it takes
+  the edge that runs straight on, within 30° and with no second edge within
+  30°. Where the line ends at an
   n-gon it crosses to the n-gon's vertex straight across (within 20°, not a
   neighbour on the n-gon) and carries on along the edge that leaves the
-  n-gon there straight on; the selection has no edge across the n-gon. It
+  n-gon there straight on; the selection has no edge across the n-gon. A
+  way on that is judged by these angles counts only if the walk back takes
+  it too, so a loop is the same from each of its edges. It
   stops when there is no such way on, or when it closes. In
   vertex mode the loop's vertices are selected. With the Maya navigation
   preset Alt+click orbits; use double-click or `L` there.
@@ -1705,7 +1709,12 @@ position, however far apart they are (`Alt+W`, instant). It is Merge by
 Distance (§9.5.7) on those vertices with a distance that spans them all,
 mode All, position Centroid: the same rules decide what may merge, and the
 result sits at the average if that is valid, else where the strongest
-vertex is. Refused, with the first reason, if nothing merges. **AC**: the
+vertex is. One rule is stricter, because the distance is large here: only
+a free vertex is welded to a vertex it shares no polygon with; a
+feature-curve vertex or a corner merges only under the §9.5.2 rules for a
+merge inside the surface (along its curve, into a neighbour), so selected
+vertices on two different feature lines stay on their lines. Refused, with
+the first reason, if nothing merges. **AC**: the
 four corners of an inner quad become one vertex at the quad's centre; the
 two ends of an edge become its midpoint.
 
