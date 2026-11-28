@@ -56,7 +56,7 @@ pub use mesh::{EdgeFlags, EditMesh, EditPolygon, FlaggedEdge};
 pub use pick::{edge_loop, edge_loops, shortest_edge_path, shortest_path};
 pub use project::{Projector, stay_on_surface};
 pub use resample::{ResampleParams, Spacing, resample};
-pub use slide::{SlideEdge, SlideMove, SlideParams, SlidePlan, vertex_slide};
+pub use slide::{SlideEdge, SlideMove, SlideParams, SlidePlan, slide_candidates, vertex_slide};
 pub use smooth::{Interpolation, MAX_RELAX_ITERATIONS, RelaxParams, SpaceParams, relax, space};
 
 use crate::mesh::MeshStats;

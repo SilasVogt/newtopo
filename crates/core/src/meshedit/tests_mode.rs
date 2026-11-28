@@ -4,6 +4,7 @@
 
 use super::synth::*;
 use super::tests::{assert_outcome, assert_sound};
+use super::work::{VClass, Work};
 use super::*;
 use glam::DVec3;
 
@@ -479,7 +480,40 @@ fn target_merge_refusals() {
         .find_map(|(a, b)| (a == corner).then_some(b).or((b == corner).then_some(a)))
         .unwrap();
     let r = target_merge(&c, corner, nb, &TargetMergeParams::default());
-    assert!(r.unwrap_err().reason.contains("corner"));
+    assert!(r.unwrap_err().reason.contains("Protect corners"));
+}
+
+/// With "Protect corners" off a corner merges into any neighbour, along a
+/// cube edge or across a side, and the neighbour becomes the pinned corner.
+#[test]
+fn target_merge_of_a_corner_when_not_protected() {
+    let c = cube(4, 1.0);
+    let p = TargetMergeParams {
+        protect_corners: false,
+        ..Default::default()
+    };
+    let corner = c.pinned.iter().position(|&p| p).unwrap() as u32;
+    let nbs: Vec<u32> = c
+        .edges()
+        .into_iter()
+        .filter_map(|(a, b)| (a == corner).then_some(b).or((b == corner).then_some(a)))
+        .collect();
+    assert_eq!(nbs.len(), 3);
+    for nb in nbs {
+        let r = target_merge(&c, corner, nb, &p).unwrap();
+        // (Not `assert_outcome`: that requires pinned vertices to stay.)
+        assert!(r.mesh.issues().is_empty(), "{:?}", r.mesh.issues());
+        assert!(r.mesh.flipped_polygons().is_empty());
+        assert_eq!(c.topology(), r.mesh.topology());
+        assert_eq!(r.vertex_map[corner as usize], None, "merged away");
+        let t = r.vertex_map[nb as usize].unwrap() as usize;
+        assert_eq!(r.mesh.positions[t], c.positions[nb as usize]);
+        assert!(r.mesh.pinned[t], "the target is the corner now");
+        assert_eq!(
+            r.mesh.pinned.iter().filter(|&&x| x).count(),
+            c.pinned.iter().filter(|&&x| x).count()
+        );
+    }
 }
 
 /// A 4 × 4 plate slit along row 2 from the left border to x = 2: the
@@ -715,4 +749,24 @@ fn stay_on_surface_never_reverses_a_polygon_in_steps() {
     assert!(n(&s.mesh).dot(n(&out.mesh)) > 0.0, "{:?}", s.mesh.positions);
     assert_eq!(s.mesh.positions[1], b1, "B alone keeps the orientation");
     assert_eq!(s.mesh.positions[2], c0, "C after B would reverse it");
+}
+
+#[test]
+fn slide_candidates_follow_the_feature_rules() {
+    let c = cube(4, 1.0);
+    let corner = c.pinned.iter().position(|&p| p).unwrap() as u32;
+    let w = Work::new(&c, Preserve::default().mask());
+    let on_edge = (0..c.positions.len() as u32)
+        .find(|&v| matches!(w.vclass(v), VClass::Curve(_)))
+        .unwrap();
+    let free = (0..c.positions.len() as u32)
+        .find(|&v| w.vclass(v) == VClass::Free)
+        .unwrap();
+    let r = slide_candidates(&c, &[free, on_edge, corner, free], Preserve::default()).unwrap();
+    let of = |v: u32| &r.iter().find(|x| x.0 == v).unwrap().1;
+    assert_eq!(r.len(), 3, "duplicates are dropped");
+    assert!(of(corner).is_empty());
+    assert_eq!(of(on_edge).len(), 2);
+    assert_eq!(of(free).len(), 4);
+    assert!(slide_candidates(&c, &[9999], Preserve::default()).is_err());
 }

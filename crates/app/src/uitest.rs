@@ -1573,6 +1573,95 @@ fn an_unchanged_first_edit_stores_nothing() {
     assert!(!h.app.st.doc.is_dirty());
 }
 
+/// A Vertex Slide drag that starts on a vertex slides that vertex alone,
+/// whatever is selected, along the edge the drag points along; dragging
+/// another way slides it along another edge from where it started. One
+/// undo step.
+#[test]
+fn vertex_slide_grabs_one_vertex_and_follows_the_drag() {
+    use crate::selection::VertSel;
+    use newtopo_core::meshedit as me;
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    // An edge loop is selected (edge mode): the drag must not slide it.
+    select_loop(&mut h);
+    h.app
+        .st
+        .mesh_pick_tool(crate::meshmode::MeshTool::VertexSlide);
+    let m = mesh_of(&h, b).unwrap_or_else(|| h.app.st.mm.meshes[&b].clone());
+    let cam = h.app.st.camera_matrices();
+    let st = &h.app.st;
+    // A visible vertex with two allowed edges that differ clearly on screen.
+    let mut found = None;
+    for (i, vv) in st.vd.verts.iter().enumerate() {
+        let VertSel::Index(_, v) = vv.sel else {
+            continue;
+        };
+        if !st.vd.pick.is_visible(&cam, vv.pos.as_dvec3(), 0.1) {
+            continue;
+        }
+        let c = me::slide_candidates(&m, &[v], me::Preserve::default()).unwrap();
+        let ns = &c[0].1;
+        let at = h.screen_of(vv.pos);
+        let scr = |n: u32| h.screen_of(m.positions[n as usize].as_vec3()) - at;
+        for &n1 in ns {
+            for &n2 in ns {
+                let (s1, s2) = (scr(n1), scr(n2));
+                if s1.length() > 14.0
+                    && s2.length() > 14.0
+                    && s1.normalized().dot(s2.normalized()).abs() < 0.75
+                {
+                    found = Some((i, v, n1, n2, at, s1, s2));
+                }
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let (_, v, n1, n2, at, s1, s2) = found.expect("a vertex to slide");
+    let on_edge = |h: &Harness, n: u32| {
+        let now = mesh_of(h, b).unwrap();
+        let moved: Vec<usize> = (0..m.positions.len())
+            .filter(|&i| now.positions[i] != m.positions[i])
+            .collect();
+        assert_eq!(moved, vec![v as usize], "only the grabbed vertex moves");
+        let (a, c, p) = (
+            m.positions[v as usize],
+            m.positions[n as usize],
+            now.positions[v as usize],
+        );
+        let t = (p - a).dot(c - a) / (c - a).length_squared();
+        assert!(t > 0.2 && t < 0.9, "partway along the edge: {t}");
+        assert!((a + (c - a) * t).distance(p) < 1e-9, "on the edge");
+    };
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.frame(vec![Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }]);
+    for k in 1..=6 {
+        h.frame(vec![Event::PointerMoved(at + s1 * (0.1 * k as f32))]);
+    }
+    on_edge(&h, n1);
+    // The other way: along the other edge, from the start.
+    for k in 1..=6 {
+        h.frame(vec![Event::PointerMoved(at + s2 * (0.1 * k as f32))]);
+    }
+    on_edge(&h, n2);
+    h.frame(vec![Event::PointerButton {
+        pos: at + s2 * 0.6,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    on_edge(&h, n2);
+    h.app.st.run(Cmd::Undo);
+    assert!(!has_edits(&h, b), "the whole drag was one undo step");
+}
+
 /// Undo during a slide drag: the drag ends; moving on doesn't edit from
 /// the stale starting meshes (which would bring back what was undone and
 /// drop the redo history).

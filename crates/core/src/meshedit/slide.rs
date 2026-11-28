@@ -584,6 +584,30 @@ fn allowed_edges(w: &Work, x: u32) -> Vec<u32> {
     }
 }
 
+/// The neighbours each of `vertices` may slide towards under the feature
+/// rules (empty for a corner). For choosing the slide edge from a pointer
+/// drag, which a slide may change while it runs.
+pub fn slide_candidates(
+    mesh: &EditMesh,
+    vertices: &[u32],
+    preserve: Preserve,
+) -> Result<Vec<(u32, Vec<u32>)>, Refusal> {
+    check_input(mesh)?;
+    let w = Work::new(mesh, preserve.mask());
+    let mut vs = vertices.to_vec();
+    vs.sort_unstable();
+    vs.dedup();
+    vs.into_iter()
+        .map(|v| {
+            if (v as usize) < mesh.positions.len() && w.valive[v as usize] {
+                Ok((v, allowed_edges(&w, v)))
+            } else {
+                Err(Refusal::new(format!("Vertex {v} is not in this mesh")))
+            }
+        })
+        .collect()
+}
+
 /// Slide vertices in one call (see [`SlidePlan`] for repeated calls while
 /// dragging).
 pub fn vertex_slide(

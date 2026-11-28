@@ -179,6 +179,15 @@ pub fn edge_slide(
 pub struct TargetMergeParams {
     pub preserve: Preserve,
     pub max_normal_change_deg: f64,
+    /// Refuse to merge a corner (a pinned vertex, a feature end or a
+    /// junction) away. Off, a corner merges into the picked neighbour like
+    /// any vertex, and the neighbour becomes the corner.
+    #[serde(default = "yes")]
+    pub protect_corners: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for TargetMergeParams {
@@ -186,6 +195,7 @@ impl Default for TargetMergeParams {
         TargetMergeParams {
             preserve: Preserve::default(),
             max_normal_change_deg: 60.0,
+            protect_corners: true,
         }
     }
 }
@@ -216,11 +226,14 @@ pub fn target_merge(
     if !shared {
         return weld(mesh, &w, from, to, p);
     }
-    if !w.merge_allowed(from, to) {
+    let free_corner = !p.protect_corners && w.vclass(from) == VClass::Corner;
+    if !free_corner && !w.merge_allowed(from, to) {
         let why = match w.vclass(from) {
-            VClass::Corner => "it is a corner (pinned, a feature end or a junction) and stays",
+            VClass::Corner => {
+                "it is a corner (pinned, a feature end or a junction). Switch off \"Protect corners\" to merge it anyway"
+            }
             VClass::Curve(_) => {
-                "it is on a feature edge (boundary, seam, CAD or hard edge) and may only merge along it into a neighbour"
+                "it is on a feature edge (boundary, seam, CAD or hard edge) and may only merge along it into a neighbour. Switching off \"Keep CAD and hard edges\" frees vertices on CAD and hard edges"
             }
             VClass::Free => "a feature loop would get fewer than three vertices",
         };
@@ -237,6 +250,10 @@ pub fn target_merge(
         ));
     }
     w.apply_merge(&plan, Vec::new());
+    if free_corner && w.pinned[from as usize] {
+        // The corner lives on at the target.
+        w.pinned[to as usize] = true;
+    }
     let (out, map) = w.finish();
     let before = mesh.stats();
     let after = out.stats();
