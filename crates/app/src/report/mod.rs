@@ -886,7 +886,7 @@ pub fn agent_prompt(c: &Contents, ch: &Choices, zip: &str) -> String {
     let mut s = String::new();
     s.push_str(&format!(
         "You are fixing a bug in newtopo, an open-source (MIT) Rust desktop app that turns CAD \
-         models (STEP/IGES) into quad meshes: https://github.com/{REPO}\n\n"
+         models (STEP/IGES) into game-ready polygon meshes: https://github.com/{REPO}\n\n"
     ));
     s.push_str(&format!(
         "A user saved a problem report as `{zip}`. It contains: {}. \

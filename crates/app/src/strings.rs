@@ -171,7 +171,7 @@ pub const DLG_RECOVER_TITLE: &str = "Recover autosaved work?";
 pub const DLG_RECOVER_BODY: &str =
     "newtopo found autosaves newer than their scenes. It may have closed unexpectedly.";
 pub const DLG_RECOVER: &str = "Recover";
-pub const DLG_ABOUT_BODY: &str = "Turns CAD solids into clean, game-ready polygon meshes.";
+pub const DLG_ABOUT_BODY: &str = "Turns CAD solids into optimized, game-ready polygon meshes.";
 
 // Import
 pub const IMPORT_TITLE: &str = "Import";

@@ -809,7 +809,7 @@ def build():
     write("compare-soup.svg", svg_doc(940, 620, render_items(cam_b, mesh_items(part_soup(), "t")),
                                       "Tessellated CAD export: long thin triangles"))
     write("compare-quads.svg", svg_doc(940, 620, render_items(cam_b, mesh_items(part_quads(), "q")),
-                                       "newtopo output: quads that follow the surfaces"))
+                                       "newtopo output: quads that follow the surfaces, triangles on the flat top"))
 
     # ---------- tool glyphs
     cam_t = Camera(yaw_deg=-34, elev_deg=28, scale=64, cx=200, cy=168)
