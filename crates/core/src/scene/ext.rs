@@ -190,6 +190,7 @@ fn iso_preview_on(
     };
     let mut out = Vec::new();
     for p in pieces {
+        crate::cancel::check();
         out.extend(iso_piece_polylines(
             c,
             body,

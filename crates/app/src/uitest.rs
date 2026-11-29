@@ -2891,7 +2891,9 @@ fn a_cancelled_mesh_tool_changes_nothing() {
     h.app.st.mesh_params_changed();
     assert_eq!(
         h.app.st.compute.held,
-        Some(crate::compute::Held::MeshParams)
+        Some(crate::compute::Held::MeshParams(
+            crate::meshmode::MeshTool::Relax
+        ))
     );
     h.key(Key::Escape, Modifiers::NONE);
     release(&hold);
@@ -3445,4 +3447,277 @@ fn the_mesh_warning_waits_for_a_computation() {
     h.app.st.compute.test_hold = None;
     release(&hold);
     frames_until_done(&mut h);
+}
+
+// ------------------------------------------------------------ council round 1
+
+/// A view (Iso) worker that runs, gated by the test.
+fn gated_view_job() -> (
+    crate::compute::ViewJob<Vec<Vec<glam::Vec3>>>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let g2 = gate.clone();
+    let j = crate::compute::ViewJob::start(false, "Iso preview", move || {
+        while g2.load(std::sync::atomic::Ordering::Relaxed) {
+            newtopo_core::cancel::check();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        vec![]
+    })
+    .err()
+    .unwrap();
+    (j, gate)
+}
+
+/// B1: a running Iso worker counts as holding the kernel for every
+/// UI-thread path: the panels don't evaluate, the view isn't rebuilt,
+/// kernel commands are refused; leaving the Iso tool cancels the worker.
+#[test]
+fn an_iso_worker_holds_the_kernel_for_the_ui_thread() {
+    use std::sync::atomic::Ordering;
+    let k = std::sync::Arc::new(HeldKernel {
+        inner: newtopo_kernel::mock::MockKernel::new(),
+        held: Default::default(),
+        outside: Default::default(),
+    });
+    let (mut h, _) = mesh_harness_on(false, k.clone());
+    h.app.st.activate_tool(Tool::Iso);
+    h.frames(2);
+    let rev = h.app.st.vd_rev;
+    assert!(
+        h.app.st.doc.scene.as_mut().unwrap().undo(),
+        "unevaluated now"
+    );
+    h.app.st.compute.sync = false;
+    let (j, gate) = gated_view_job();
+    h.app.st.compute.iso = Some(j);
+    assert!(!h.app.st.compute.kernel_free());
+    k.held.store(true, Ordering::Relaxed);
+    h.app.st.invalidate_view();
+    h.frames(4);
+    assert_eq!(
+        k.outside.load(Ordering::Relaxed),
+        0,
+        "no UI-thread kernel call"
+    );
+    assert_eq!(h.app.st.vd_rev, rev, "the view waits");
+    h.app.st.run(Cmd::CheckMesh);
+    assert!(
+        toast_has(&h, crate::strings::COMPUTE_PREVIEW_BUSY),
+        "refused"
+    );
+    k.held.store(false, Ordering::Relaxed);
+    // Leaving the tool cancels the worker (it stops at its next check).
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.st.compute.iso.is_none());
+    let t0 = std::time::Instant::now();
+    while !h.app.st.compute.kernel_free() {
+        assert!(t0.elapsed().as_secs() < 10, "the cancelled worker stops");
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    drop(gate);
+    h.frames(2);
+    assert_ne!(h.app.st.vd_rev, rev, "rebuilt once free");
+}
+
+/// B2: a panic caught in a direct mesh tool on the UI thread withdraws
+/// the crash file the hook wrote, so a clean exit leaves none behind.
+#[test]
+fn a_caught_direct_tool_panic_leaves_no_crash_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_path_buf();
+    // The hook arms the crash file only on the thread named "main".
+    std::thread::Builder::new()
+        .name("main".into())
+        .spawn(move || {
+            let (files, _) = crate::report::crash::begin_session(&data);
+            let crash = files.crash_file();
+            crate::report::crash::install_hook();
+            crate::report::crash::activate(files);
+            let (mut h, _) = mesh_harness(false);
+            enter_mesh(&mut h);
+            select_loop(&mut h);
+            h.app.st.mm.tool = crate::meshmode::MeshTool::EdgeSlide;
+            h.app.st.mm.params.eslide_factor = 0.3;
+            crate::meshmode::COMPUTE_PANICS.set(true);
+            h.app.st.mesh_params_changed();
+            crate::meshmode::COMPUTE_PANICS.set(false);
+            let left = crash.exists();
+            crate::report::crash::end_session();
+            assert!(!left, "the caught panic's crash file was withdrawn");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// B3: while held input keeps computations coming (a wheel run), the view
+/// is rebuilt for every finished one before the next starts.
+#[test]
+fn the_view_follows_each_finished_step_of_a_held_gesture() {
+    let (mut h, b) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Grid);
+    h.app.st.sel.faces.insert((b, FaceId(0)));
+    h.app.st.tool.seg.u = 2;
+    h.app.st.tool.seg.v = 2;
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply_segment(true);
+    h.app.st.tool.seg.u = 5;
+    h.app.st.apply_segment(true);
+    assert!(h.app.st.compute.held.is_some());
+    let rev_before = h.app.st.vd_rev;
+    // The held tick will be held too, once it starts.
+    let hold2 = hold_next_compute(&mut h);
+    release(&hold);
+    let t0 = std::time::Instant::now();
+    while h.app.st.compute.held.is_some() {
+        assert!(t0.elapsed().as_secs() < 10);
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(h.app.st.compute.busy(), "the held tick runs now");
+    assert_ne!(
+        h.app.st.vd_rev, rev_before,
+        "the view shows the first tick's result meanwhile"
+    );
+    h.app.st.compute.test_hold = None;
+    release(&hold2);
+    frames_until_done(&mut h);
+}
+
+/// B4: a held value change replays for the tool it was made for, not for
+/// a tool picked meanwhile.
+#[test]
+fn a_held_value_change_replays_for_its_own_tool() {
+    let (mut h, _) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    h.app.st.mm.params.relax_iterations = 3;
+    h.app.st.run(Cmd::MeshRelax);
+    assert!(h.app.st.doc.in_preview());
+    let hold = hold_next_compute(&mut h);
+    h.app.st.mm.params.relax_iterations = 6;
+    h.app.st.mesh_params_changed();
+    assert!(h.app.st.compute.busy());
+    h.app.st.mm.params.relax_iterations = 8;
+    h.app.st.mesh_params_changed();
+    // Edge Slide is picked before Relax finishes.
+    h.app.st.mm.tool = crate::meshmode::MeshTool::EdgeSlide;
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+    let last = h.app.st.mm.last.as_ref().expect("an edit");
+    assert_eq!(
+        last.tool,
+        crate::meshmode::MeshTool::Relax,
+        "no Edge Slide ran"
+    );
+    assert_eq!(
+        h.app.st.mm.shown_params.as_ref().unwrap().relax_iterations,
+        8
+    );
+}
+
+/// B6: an Auto-fill toggle refused while a computation runs leaves the
+/// display as it was (no Compare, no preview display).
+#[test]
+fn a_refused_autofill_toggle_leaves_the_view() {
+    let (mut h, _) = mesh_harness(false);
+    let preview = h.app.st.view.preview;
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 4));
+    h.app.st.run(Cmd::AutoFill);
+    assert!(!h.app.st.view.compare);
+    assert_eq!(h.app.st.view.preview, preview);
+    assert!(h.app.st.view.compare_restore_preview.is_none());
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+}
+
+/// B7: a Target Weld whose apply is refused keeps its source pick.
+#[test]
+fn a_refused_weld_keeps_its_source_pick() {
+    let (mut h, _) = mesh_harness(false);
+    h.key(Key::Num1, Modifiers::NONE);
+    let src = h.app.st.vd.verts[0].sel.clone();
+    h.app.st.tool.weld_from = Some(src.clone());
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 4));
+    h.app.st.weld(0, 1);
+    assert_eq!(h.app.st.tool.weld_from, Some(src), "kept");
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+}
+
+/// B8: the overlay is rebuilt once the kernel is free, even when nothing
+/// else changed (the Link/Symmetry tint waits for the kernel).
+#[test]
+fn the_overlay_is_rebuilt_when_the_kernel_frees() {
+    let (mut h, _) = mesh_harness(false);
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 4));
+    h.frames(2);
+    let sig = h.app.st.overlay_sig;
+    h.app.st.cancel_compute();
+    release(&hold);
+    frames_until_done(&mut h);
+    h.frames(2);
+    assert_ne!(h.app.st.overlay_sig, sig);
+}
+
+/// N3: an Iso click without a shown line places nothing.
+#[test]
+fn an_iso_click_without_a_shown_line_does_nothing() {
+    let (mut h, b) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Iso);
+    let rev = h.app.st.doc.revision;
+    h.app.st.tool.iso_preview = Some(crate::tools::IsoPreview {
+        body: b,
+        face: FaceId(0),
+        value: 0.5,
+        seed: 0.5,
+        pts: vec![],
+        snap: None,
+    });
+    h.app.st.iso_click();
+    assert_eq!(h.app.st.doc.revision, rev);
+    assert!(!h.app.st.doc.in_preview());
+}
+
+/// N15: cancelled Redo and Discard change nothing.
+#[test]
+fn cancelled_redo_and_discard_change_nothing() {
+    let (mut h, _) = mesh_harness(false);
+    h.app.st.undo();
+    let undone = h.app.st.doc.scene.as_ref().unwrap().doc_arc();
+    let hold = hold_next_compute(&mut h);
+    h.app.st.redo();
+    assert!(h.app.st.compute.busy());
+    h.app.st.cancel_compute();
+    release(&hold);
+    frames_until_done(&mut h);
+    assert!(std::sync::Arc::ptr_eq(
+        &h.app.st.doc.scene.as_ref().unwrap().doc_arc(),
+        &undone
+    ));
+    h.app.st.compute.sync = true;
+    h.app.st.compute.test_hold = None;
+    h.app.st.apply(grid_op(0, 3));
+    assert!(h.app.st.doc.in_preview());
+    let previewed = h.app.st.doc.scene.as_ref().unwrap().doc_arc();
+    let hold = hold_next_compute(&mut h);
+    h.app.st.discard_preview();
+    assert!(h.app.st.compute.busy());
+    h.app.st.cancel_compute();
+    release(&hold);
+    frames_until_done(&mut h);
+    assert!(h.app.st.doc.in_preview(), "still previewing");
+    assert!(std::sync::Arc::ptr_eq(
+        &h.app.st.doc.scene.as_ref().unwrap().doc_arc(),
+        &previewed
+    ));
 }

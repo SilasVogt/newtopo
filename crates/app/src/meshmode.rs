@@ -354,7 +354,7 @@ impl AppState {
 
     /// Switch editing mode (the top-bar control, `M`).
     pub fn request_edit_mode(&mut self, m: EditMode) {
-        if m == self.edit || self.refuse_if_busy() {
+        if m == self.edit || self.refuse_unless_kernel_free() {
             return;
         }
         match m {
@@ -393,6 +393,7 @@ impl AppState {
     }
 
     fn enter_mesh_mode(&mut self) {
+        self.compute.drop_iso();
         self.mm.warned = true;
         self.edit = EditMode::Mesh;
         std::mem::swap(&mut self.sel, &mut self.mm.other_sel);
@@ -445,7 +446,7 @@ impl AppState {
         }
         // Baking evaluates, which asks the CAD kernel (SPEC §5.12); the
         // document can't change meanwhile, so this is only a later bake.
-        if self.compute.kernel_busy() {
+        if !self.compute.kernel_free() {
             return;
         }
         self.mm.meshes_rev = Some(self.doc.revision);
@@ -797,6 +798,11 @@ impl AppState {
         // Slide drags.
         if matches!(self.mm.tool, MeshTool::VertexSlide | MeshTool::EdgeSlide) {
             if resp.drag_started_by(egui::PointerButton::Primary) && !nav_primary {
+                // A slide edits the mesh here, now: not while the kernel
+                // may be held (nothing of the drag is set up then).
+                if self.refuse_unless_kernel_free() {
+                    return true;
+                }
                 let start = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
                 let grab = match self.pick_at(start, Mode::Vertex) {
                     Some(h @ Hover::Vert(_)) if self.mm.tool == MeshTool::VertexSlide => {
@@ -855,6 +861,10 @@ impl AppState {
             if let Some(Hover::Vert(i)) = self.hover
                 && let Some(Pick::Vert(b, v)) = self.pick_of_hover(Hover::Vert(i))
             {
+                // The first pick stays while the merge would be refused.
+                if self.refuse_unless_kernel_free() {
+                    return true;
+                }
                 match self.mm.merge_from {
                     Some((fb, f)) if fb == b && f != v => {
                         self.mm.merge_from = None;
@@ -993,6 +1003,16 @@ impl AppState {
         }
         Some(out)
     }
+}
+
+/// Where a mesh tool's results are stored: here on the UI thread (the
+/// direct tools), or already on the worker's fork (the tools with values:
+/// the fork with the store's result and whether the preview it opened
+/// stayed empty), or nowhere (nothing to store).
+enum Store {
+    Here,
+    Done(Box<Scene>, Result<bool, Refusal>, bool),
+    Nothing,
 }
 
 /// What a mesh tool's run on every body gave: the meshes to store, each
@@ -1293,7 +1313,7 @@ impl AppState {
     /// cancelled ([`crate::compute`]); the direct tools (slides, Target
     /// Merge, Merge at Center) follow the pointer and compute here.
     fn mesh_apply(&mut self, mut op: LastOp, amend: bool, opens: Option<Selection>) {
-        if self.refuse_if_busy() {
+        if self.refuse_unless_kernel_free() {
             return;
         }
         // A redo with new values (live values, a slide drag) must not edit
@@ -1327,20 +1347,48 @@ impl AppState {
         #[cfg(not(test))]
         let panics = false;
         if !op.tool.previews() {
+            // The direct tools: one local edit per pointer move, stored
+            // here (validating the mesh is linear in its size).
             let w = mesh_work(&op, &params, amend, self.doc.scene.as_ref(), panics);
-            self.mesh_finish(op, amend, new_run, opens, w);
+            self.mesh_finish(op, amend, new_run, opens, w, Store::Here, params);
             return;
         }
         let job_op = op.clone();
         let job_params = params.clone();
+        let opening = opens.is_some();
         self.start_compute(
             op.tool.title(),
-            move |s: &mut Scene| mesh_work(&job_op, &job_params, amend, Some(s), panics),
+            move |s: &mut Scene| {
+                let mut w = mesh_work(&job_op, &job_params, amend, Some(s), panics);
+                // Stored (and validated) here on the worker, with the
+                // preview opened and closed again if it stayed empty: the
+                // UI thread only takes the result.
+                let stored = (amend || !w.results.is_empty()).then(|| {
+                    let changes = std::mem::take(&mut w.changes);
+                    if opening {
+                        s.begin_preview();
+                    }
+                    let r = if amend {
+                        s.amend_meshes(changes).map(|()| true)
+                    } else {
+                        s.set_meshes(changes)
+                    };
+                    let emptied = opening && r.is_ok() && s.preview_is_empty();
+                    if emptied {
+                        s.cancel_preview();
+                    }
+                    (r, emptied)
+                });
+                (w, stored)
+            },
             move |st, out| match out {
-                Ok((_, w)) => {
+                Ok((fork, (w, stored))) => {
                     let _action = crate::report::crash::action(label);
-                    st.mm.shown_params = Some(params);
-                    st.mesh_finish(op, amend, new_run, opens, w);
+                    let store = match stored {
+                        Some((r, emptied)) => Store::Done(Box::new(fork), r, emptied),
+                        None => Store::Nothing,
+                    };
+                    st.mesh_finish(op, amend, new_run, opens, w, store, params);
                 }
                 // Cancelled or failed as a whole: nothing was stored.
                 Err(_) if new_run => {
@@ -1360,7 +1408,8 @@ impl AppState {
     }
 
     /// Store what [`mesh_work`] computed for `op` (see
-    /// [`AppState::mesh_apply`]).
+    /// [`AppState::mesh_apply`]), or take what the worker stored.
+    #[allow(clippy::too_many_arguments)]
     fn mesh_finish(
         &mut self,
         mut op: LastOp,
@@ -1368,6 +1417,8 @@ impl AppState {
         new_run: bool,
         opens: Option<Selection>,
         w: MeshWork,
+        store: Store,
+        params: MeshParams,
     ) {
         let MeshWork {
             changes,
@@ -1380,7 +1431,9 @@ impl AppState {
             if f.context.is_none() {
                 f.context = Some(format!("Mesh edit: {}", op.tool.title()));
             }
-            crate::report::crash::queue(f);
+            // A panic caught on the UI thread (a direct tool) armed the
+            // crash file: withdraw it, as `docstate::guard` does.
+            crate::report::crash::caught_failure(f);
         }
         use crate::report::Outcome;
         if results.is_empty() && !amend {
@@ -1400,15 +1453,20 @@ impl AppState {
             }
             return;
         }
+        let here = matches!(store, Store::Here);
         let opens = opens.map(|sel| {
             self.mm.preview_sel = Some(sel);
             self.mm.preview_note = None;
             self.mm.preview_log.clear();
-            self.doc.begin_preview();
+            if here {
+                self.doc.begin_preview();
+            }
         });
-        self.mesh_store(&mut op, amend, changes, results, refusals);
+        self.mesh_store(&mut op, amend, changes, results, refusals, store, params);
         if opens.is_some() {
-            self.doc.close_empty_preview();
+            if here {
+                self.doc.close_empty_preview();
+            }
             if !self.doc.in_preview() {
                 // Nothing to preview: say what the tool found instead (the
                 // bar that would have said it never opened).
@@ -1423,6 +1481,7 @@ impl AppState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn mesh_store(
         &mut self,
         op: &mut LastOp,
@@ -1430,9 +1489,28 @@ impl AppState {
         changes: Vec<(BodyId, Option<EditMesh>)>,
         results: Vec<(BodyId, EditOutcome)>,
         refusals: Vec<String>,
+        store: Store,
+        params: MeshParams,
     ) {
         use crate::report::Outcome;
-        match self.doc.set_meshes(changes, amend) {
+        // A preview the worker opened and closed again because it stayed
+        // empty still gets its note (said in a toast below).
+        let mut emptied = false;
+        let stored = match store {
+            Store::Here => self.doc.set_meshes(changes, amend),
+            Store::Done(fork, r, e) => {
+                emptied = e;
+                match r {
+                    Ok(made) => {
+                        self.doc.adopt(*fork, made);
+                        Ok(made)
+                    }
+                    Err(r) => Err(crate::docstate::ApplyError::Refused(r)),
+                }
+            }
+            Store::Nothing => Ok(false),
+        };
+        match stored {
             Ok(made) => {
                 // The problem report logs each mesh edit once, when it
                 // makes its undo step (live value changes amend that step).
@@ -1480,7 +1558,7 @@ impl AppState {
             .iter()
             .map(|(_, o)| o.report.message.clone())
             .collect();
-        if self.doc.in_preview() {
+        if self.doc.in_preview() || emptied {
             // The bar says what the preview holds, with its live values.
             let mut note = vec![op.tool.title().to_owned()];
             note.extend(msg);
@@ -1493,6 +1571,8 @@ impl AppState {
         }
         op.rev = self.doc.revision;
         self.mm.last = Some(op.clone());
+        // The values that computed what is shown now.
+        self.mm.shown_params = Some(params);
         self.invalidate_view();
     }
 
@@ -1500,11 +1580,19 @@ impl AppState {
     /// the last edit was this tool and nothing has changed since (one undo
     /// step: the edit's own, made now if its first result changed nothing).
     pub fn mesh_params_changed(&mut self) {
-        // While the last values still compute, the newest run when it ends.
-        if self.hold_if_busy(crate::compute::Held::MeshParams) {
+        let t = self.mm.tool;
+        // While the last values still compute, the newest run when it
+        // ends, for this tool.
+        if self.hold_if_busy(crate::compute::Held::MeshParams(t)) {
             return;
         }
-        let t = self.mm.tool;
+        self.mesh_params_changed_for(t);
+    }
+
+    /// [`AppState::mesh_params_changed`] for the values of tool `t` (held
+    /// values replay for the tool they were changed for, even if another
+    /// tool was picked meanwhile; the other tool is never run by them).
+    pub fn mesh_params_changed_for(&mut self, t: MeshTool) {
         if let Some(op) = self.mm.last.clone()
             && op.tool == t
             && op.rev == self.doc.revision
@@ -1515,7 +1603,7 @@ impl AppState {
             let opens = op.tool.previews() && !self.doc.in_preview();
             let sel = opens.then(|| self.sel.clone());
             self.mesh_apply(op, true, sel);
-        } else if t == MeshTool::EdgeSlide {
+        } else if t == MeshTool::EdgeSlide && self.mm.tool == MeshTool::EdgeSlide {
             // Edge Slide needs no drag: the factor alone slides the loop.
             self.mesh_run(t, None);
         }
@@ -1526,6 +1614,11 @@ impl AppState {
         let Some(mut drag) = self.mm.slide.clone() else {
             return;
         };
+        // Nothing of a slide (selection, live values, the edit) changes
+        // while the kernel may be held.
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         if drag.started && self.slide_cancel_if_stale() {
             return;
         }
@@ -1792,6 +1885,8 @@ impl AppState {
     /// A scene was closed or replaced: nothing of a mesh preview or of the
     /// last edit's live values carries over to the next one.
     pub fn forget_mesh_edit_state(&mut self) {
+        // The hovered iso line belonged to the old scene too.
+        self.compute.drop_iso();
         self.mm.last = None;
         self.mm.shown_params = None;
         self.mm.slide = None;
@@ -1823,7 +1918,7 @@ impl AppState {
 
     /// Discard the mesh edits of the selected objects (one undo step).
     pub fn mesh_discard(&mut self) {
-        if self.blocked_by_preview() || self.refuse_if_busy() {
+        if self.blocked_by_preview() || self.refuse_unless_kernel_free() {
             return;
         }
         let bodies: Vec<BodyId> = self.sel.bodies(self.mode).into_iter().collect();
@@ -1982,7 +2077,7 @@ impl AppState {
     pub fn confirm_mesh_warning(&mut self) {
         // Entering bakes the meshes, which evaluates through the CAD
         // kernel: the warning stays up while a computation may hold it.
-        if self.refuse_if_busy() {
+        if self.refuse_unless_kernel_free() {
             return;
         }
         self.mm.dialog = false;

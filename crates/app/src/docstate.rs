@@ -16,6 +16,8 @@ use std::sync::Arc;
 /// Run engine code, turning a panic into an error message.
 pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|e| {
+        // A cancel is not a failure: it goes on to `cancel::run`.
+        let e = newtopo_core::cancel::resume_if_cancel(e);
         let msg = e
             .downcast_ref::<String>()
             .cloned()

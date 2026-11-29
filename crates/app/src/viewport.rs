@@ -434,7 +434,7 @@ impl AppState {
         let new = pos.and_then(|p| match self.tool.active {
             // Cut's snapping asks the CAD kernel, which a running
             // computation may hold for long (SPEC §5.12).
-            Tool::Cut if self.compute.kernel_busy() || self.compute.view_busy() => {
+            Tool::Cut if !self.compute.kernel_free() => {
                 self.tool.cut_hover = None;
                 self.pick_at(p, self.pick_kind())
             }
@@ -967,6 +967,8 @@ impl AppState {
         self.prefs.show_symmetry_planes.hash(&mut h);
         self.edit.hash(&mut h);
         self.mm.merge_from.hash(&mut h);
+        // The partner tint waits for the kernel: rebuilt once it is free.
+        self.compute.kernel_free().hash(&mut h);
         h.finish()
     }
 
@@ -981,7 +983,7 @@ impl AppState {
         }
         // Matching faces asks the CAD kernel, which a running computation
         // may hold for long (SPEC §5.12): no tint until it ends.
-        if self.compute.kernel_busy() {
+        if !self.compute.kernel_free() {
             return out;
         }
         let sel = self.sel.faces.clone();

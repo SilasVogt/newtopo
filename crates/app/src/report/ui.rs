@@ -209,7 +209,7 @@ impl AppState {
         }
         // Writing the scene needs the CAD kernel, which a running
         // computation may hold for long (SPEC §5.12): copy it later.
-        if self.compute.kernel_busy() {
+        if !self.compute.kernel_free() {
             d.scene_waited = true;
             return;
         }

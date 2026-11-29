@@ -394,9 +394,11 @@ impl App {
             native: ctx.input(|i| i.viewport().native_pixels_per_point),
             ui_scale: st.prefs.ui_scale,
         };
-        st.poll_jobs(&ctx);
+        // Computations first: a finished one frees what jobs wait for (a
+        // held import).
         st.poll_compute(&ctx);
         st.poll_iso(&ctx);
+        st.poll_jobs(&ctx);
         if let Some(wake) = st.poll_failures() {
             ctx.request_repaint_after(wake);
         }
@@ -523,6 +525,13 @@ impl App {
 
     pub fn on_exit(&mut self) {
         let st = &mut self.st;
+        // Quitting during a computation (SPEC §5.12): its result is
+        // dropped. A worker may be inside a kernel call; dropping the scene
+        // here would unload its bodies through that busy kernel and hold
+        // the exit, so the process lets it go with everything else.
+        if !st.compute.kernel_free() {
+            std::mem::forget(st.doc.scene.take());
+        }
         if st.screenshot_mode {
             return;
         }
@@ -868,7 +877,7 @@ impl AppState {
         }
         // Evaluating the document before the preview needs the CAD kernel
         // (see `ensure_view_data`).
-        if self.compute.kernel_busy() {
+        if !self.compute.kernel_free() {
             return;
         }
         let params = self.display_params();
@@ -911,7 +920,7 @@ impl AppState {
         // Building the view asks the CAD kernel (Connect arrows), which a
         // running computation may hold for long (SPEC §5.12): a display
         // change shows once it ends. The document can't change meanwhile.
-        if self.compute.kernel_busy() {
+        if !self.compute.kernel_free() {
             return;
         }
         if params.mesh {
@@ -1524,17 +1533,6 @@ impl AppState {
             }
             return;
         };
-        // Auto-fill is easiest to judge next to the raw mesh, on the output
-        // mesh itself (preview display), until Apply or Discard.
-        // Inside an already open preview too; the display mode to return to
-        // is saved once.
-        if matches!(which, SettingToggle::AutoFill) {
-            self.view.compare = true;
-            if self.view.compare_restore_preview.is_none() {
-                self.view.compare_restore_preview = Some(self.view.preview);
-            }
-            self.view.preview = true;
-        }
         let op = match which {
             SettingToggle::AutoFill => Op::SetAutofill {
                 on: !settings.autofill,
@@ -1549,7 +1547,21 @@ impl AppState {
                 },
             },
         };
-        self.apply(op);
+        let autofill = matches!(which, SettingToggle::AutoFill);
+        self.apply_then(op, move |st, _| {
+            // Auto-fill is easiest to judge next to the raw mesh, on the
+            // output mesh itself (preview display), until Apply or Discard;
+            // set once the toggle is accepted (a refused or cancelled one
+            // leaves the view alone). Inside an already open preview too;
+            // the display mode to return to is saved once.
+            if autofill {
+                st.view.compare = true;
+                if st.view.compare_restore_preview.is_none() {
+                    st.view.compare_restore_preview = Some(st.view.preview);
+                }
+                st.view.preview = true;
+            }
+        });
     }
 
     fn toggle_mirror(&mut self, axis: newtopo_core::doc::Axis) {
@@ -1585,7 +1597,7 @@ impl AppState {
     /// Validate every body's output (SPEC §4.6 step 8) and report.
     fn check_mesh(&mut self) {
         // Validating evaluates, on this thread (SPEC §5.12).
-        if self.refuse_if_busy() {
+        if self.refuse_unless_kernel_free() {
             return;
         }
         let Some(scene) = self.doc.scene.as_mut() else {
@@ -1674,7 +1686,7 @@ impl AppState {
     pub fn request(&mut self, what: PendingAfterPrompt) {
         // Quitting may leave a computation behind; replacing the document
         // may not.
-        if !matches!(what, PendingAfterPrompt::Quit) && self.refuse_if_busy() {
+        if !matches!(what, PendingAfterPrompt::Quit) && self.refuse_unless_kernel_free() {
             return;
         }
         if self.doc.is_dirty() {
@@ -1686,7 +1698,7 @@ impl AppState {
 
     pub fn do_pending(&mut self, what: PendingAfterPrompt) {
         match what {
-            PendingAfterPrompt::New if self.refuse_if_busy() => {}
+            PendingAfterPrompt::New if self.refuse_unless_kernel_free() => {}
             PendingAfterPrompt::New => {
                 self.session.new_scene();
                 self.end_compare();
@@ -1835,6 +1847,8 @@ impl AppState {
             self.discard_preview();
         } else if self.tool.active != Tool::Select {
             self.tool.active = Tool::Select;
+            self.tool.iso_preview = None;
+            self.compute.drop_iso();
         } else if self.view.isolate.is_some() {
             self.view.isolate = None;
         }

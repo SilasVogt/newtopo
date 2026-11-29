@@ -90,8 +90,9 @@ pub enum Held {
     /// A spread tool's ops (as built from the selection and values when
     /// they were held) and whether they join the wheel gesture.
     Segment(Vec<newtopo_core::Op>, bool),
-    /// [`AppState::mesh_params_changed`].
-    MeshParams,
+    /// [`AppState::mesh_params_changed`] for this tool (the one whose
+    /// values changed; another tool picked meanwhile is not run).
+    MeshParams(crate::meshmode::MeshTool),
 }
 
 /// What the panels last read from the evaluated scene, shown again while
@@ -276,6 +277,19 @@ impl Compute {
         self.running.is_some() || self.stopping.iter().any(|s| !s.handle.is_finished())
     }
 
+    /// **The** question for the UI thread: may it call the CAD kernel, or
+    /// evaluate the scene (which calls the kernel), now? Not while a
+    /// computation runs or a cancelled one has not stopped
+    /// ([`Compute::kernel_busy`]), nor while a view worker (the hovered
+    /// iso line, or one it replaced) still runs ([`Compute::view_busy`]):
+    /// any of them may be inside a kernel call, and the kernel serves one
+    /// call at a time. Every UI-thread path into the kernel or evaluation
+    /// asks this (directly, through [`AppState::may_evaluate`], or through
+    /// [`AppState::refuse_unless_kernel_free`]).
+    pub fn kernel_free(&self) -> bool {
+        !self.kernel_busy() && !self.view_busy()
+    }
+
     /// A view worker (the hovered iso line, or one it replaced) still
     /// runs and may be inside a kernel call: the next hover preview, which
     /// calls the kernel on the UI thread first, waits for it.
@@ -390,7 +404,17 @@ impl AppState {
                     Err(WorkerEnd::Failed(f))
                 }
             };
-            let _ = tx.send(WorkerResult { scene, value });
+            if let Err(e) = tx.send(WorkerResult { scene, value })
+                && let Err(WorkerEnd::Failed(f)) = &e.0.value
+            {
+                // Cancelled meanwhile: nobody takes the result, but a real
+                // failure is still worth a log line.
+                log::warn!(
+                    "{} failed after it was cancelled: {}",
+                    f.context.as_deref().unwrap_or("computation"),
+                    f.message
+                );
+            }
         };
         let done: Done = Box::new(move |st: &mut AppState, out| {
             let out = out.map(|(s, v): (Scene, Box<dyn Any + Send>)| {
@@ -447,14 +471,17 @@ impl AppState {
         self.compute
             .view_stopping
             .retain(|a| a.load(Ordering::Relaxed));
-        if self.compute.kernel_busy() || self.compute.view_busy() {
+        if !self.compute.kernel_free() {
             // Nothing else may wake an idle window when a cancelled worker
             // stops: keep looking (work waits for the kernel meanwhile).
             if self.compute.running.is_none() {
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
-        } else if std::mem::take(&mut self.compute.hover_refresh) {
-            self.on_hover_changed();
+        } else {
+            if std::mem::take(&mut self.compute.hover_refresh) {
+                self.on_hover_changed();
+            }
+            self.run_held();
         }
     }
 
@@ -473,14 +500,8 @@ impl AppState {
             true
         });
         let Some(r) = self.compute.running.as_mut() else {
-            // Input held while a cancelled computation was stopping.
-            if self.compute.held.is_some() {
-                if self.compute.kernel_busy() {
-                    ctx.request_repaint_after(Duration::from_millis(50));
-                } else {
-                    self.run_held();
-                }
-            }
+            // Input held while a cancelled computation was stopping runs
+            // from `poll_compute` once the kernel is free.
             return;
         };
         match r.rx.try_recv() {
@@ -545,6 +566,22 @@ impl AppState {
         self.run_held();
     }
 
+    /// The UI thread wants the kernel or evaluation for a command: refuse
+    /// it, with a toast saying why, unless [`Compute::kernel_free`]. A
+    /// superseded view worker is cancelled first (it stops at its next
+    /// check). True when refused.
+    pub fn refuse_unless_kernel_free(&mut self) -> bool {
+        self.compute.drop_iso();
+        if self.refuse_if_busy() {
+            return true;
+        }
+        if self.compute.kernel_free() {
+            return false;
+        }
+        self.refusal_toast(S::COMPUTE_PREVIEW_BUSY.to_string());
+        true
+    }
+
     /// The worker ended without a result (it can't, short of an abort).
     fn lost_compute(&mut self) {
         if let Some(r) = self.compute.running.take() {
@@ -606,7 +643,7 @@ impl AppState {
     /// the kernel and would wait for the computation. Readers then show
     /// what they last read ([`EvalReads`]).
     pub fn may_evaluate(&self) -> bool {
-        !self.compute.kernel_busy()
+        self.compute.kernel_free()
             || self
                 .doc
                 .scene
@@ -623,6 +660,11 @@ impl AppState {
             None if self.compute.kernel_busy() => S::COMPUTE_STOPPING.to_string(),
             None => return false,
         };
+        self.refusal_toast(msg);
+        true
+    }
+
+    fn refusal_toast(&mut self, msg: String) {
         let quiet = self
             .compute
             .last_refusal
@@ -631,17 +673,20 @@ impl AppState {
             self.compute.last_refusal = Some(Instant::now());
             self.toast(ToastKind::Info, msg);
         }
-        true
     }
 
-    /// Run input held while the last computation ran.
+    /// Run input held while the last computation ran, once the kernel is
+    /// free. The view (and the meshes) are rebuilt for the finished result
+    /// first, so the viewport follows every step of a held gesture (a
+    /// wheel run, a value drag) instead of waiting for its end.
     fn run_held(&mut self) {
-        if self.compute.kernel_busy() {
+        if self.compute.held.is_none() || !self.compute.kernel_free() {
             return;
         }
+        self.ensure_view_data();
         match self.compute.held.take() {
             Some(Held::Segment(ops, coalesce)) => self.apply_segment_ops(ops, coalesce),
-            Some(Held::MeshParams) => self.mesh_params_changed(),
+            Some(Held::MeshParams(tool)) => self.mesh_params_changed_for(tool),
             None => {}
         }
     }

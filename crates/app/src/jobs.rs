@@ -382,8 +382,7 @@ impl AppState {
     }
 
     pub fn poll_jobs(&mut self, ctx: &egui::Context) {
-        if self.jobs.held_import.is_some() && !self.doc.in_preview() && !self.compute.kernel_busy()
-        {
+        if self.jobs.held_import.is_some() && !self.doc.in_preview() && self.compute.kernel_free() {
             let (path, file, choices) = self.jobs.held_import.take().expect("held");
             self.finish_import(&path, file, choices);
         }
@@ -520,7 +519,7 @@ impl AppState {
             self.toast(ToastKind::Info, S::IMPORT_WAITS_FOR_PREVIEW);
             return;
         }
-        if self.compute.kernel_busy() {
+        if !self.compute.kernel_free() {
             // Added to the scene the computation started from, the
             // computation's result would drop it again.
             self.jobs.held_import = Some((path.to_path_buf(), file, choices));
@@ -705,7 +704,7 @@ impl AppState {
                 None => return,
             },
         };
-        if self.refuse_if_busy() {
+        if self.refuse_unless_kernel_free() {
             return;
         }
         let _action = crate::report::crash::action("Open");
@@ -747,7 +746,7 @@ impl AppState {
             self.toast(ToastKind::Info, S::TOAST_NO_SCENE);
             return;
         }
-        if self.refuse_if_busy() {
+        if self.refuse_unless_kernel_free() {
             return;
         }
         if self.blocked_by_preview() {
@@ -804,7 +803,7 @@ impl AppState {
         // Writing needs the CAD kernel, which a running computation may
         // hold for long: autosave waits (the deadline stays, so it runs
         // once the computation ends).
-        if self.compute.kernel_busy() {
+        if !self.compute.kernel_free() {
             return;
         }
         // Wake up for the deadline even when the user is idle.
@@ -848,7 +847,7 @@ impl AppState {
     }
 
     fn recover(&mut self, autosave: &Path) {
-        if self.refuse_if_busy() {
+        if self.refuse_unless_kernel_free() {
             return;
         }
         let original = autosave
@@ -901,6 +900,12 @@ impl AppState {
     /// Owned export data for the selected objects, or every object
     /// (hidden ones included) when nothing is selected (SPEC §8.3, §9.3).
     pub fn export_items(&mut self) -> Option<Vec<ExportItem>> {
+        // The drawn outputs may be behind the document while the kernel
+        // is held (the view is not rebuilt then): nothing is exported
+        // (callers refuse first, with a reason).
+        if !self.compute.kernel_free() {
+            return None;
+        }
         // The output cache is otherwise refreshed only when the viewport is
         // drawn; a hidden viewport must not leave discarded geometry in it.
         self.ensure_view_data();
@@ -926,6 +931,9 @@ impl AppState {
     }
 
     fn run_export(&mut self, d: ExportDialog) {
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         let (ext, filter) = match d.format {
             Format::Obj => ("obj", "OBJ"),
             Format::Glb => ("glb", "glTF binary"),
@@ -949,7 +957,7 @@ impl AppState {
 
     /// Export to `path` on a worker thread (no file dialog).
     pub fn export_to(&mut self, path: PathBuf, d: ExportDialog) {
-        if self.blocked_by_preview() {
+        if self.blocked_by_preview() || self.refuse_unless_kernel_free() {
             return;
         }
         crate::report::scrub::know_file(&path);
@@ -1189,7 +1197,10 @@ impl AppState {
                     }
                 });
             });
-            if let Some(p) = recover {
+            // The offer stays while recovering would be refused.
+            if let Some(p) = recover
+                && !self.refuse_unless_kernel_free()
+            {
                 self.ui.recovery.clear();
                 self.recover(&p);
             } else if discard_all {

@@ -238,6 +238,7 @@ impl AppState {
         self.tool.active = t;
         self.tool.cancel_pending();
         self.tool.iso_preview = None;
+        self.compute.drop_iso();
         match t {
             Tool::Connect | Tool::Grid => self.set_mode(Mode::Face),
             Tool::Slice if self.mode != Mode::Object => self.set_mode(Mode::Face),
@@ -667,7 +668,7 @@ impl AppState {
         // a time: not while a computation (or the line's own worker for
         // the old position) may be inside one (SPEC §5.12). It is built
         // once the kernel is free.
-        if self.compute.kernel_busy() || self.compute.view_busy() {
+        if !self.compute.kernel_free() {
             self.tool.iso_preview = None;
             self.compute.hover_refresh = true;
             return;
@@ -795,8 +796,14 @@ impl AppState {
         match j.poll() {
             Some(pts) => {
                 self.compute.iso = None;
-                if let (Some(p), Some(pts)) = (self.tool.iso_preview.as_mut(), pts) {
-                    p.pts = pts;
+                match pts {
+                    Some(pts) => {
+                        if let Some(p) = self.tool.iso_preview.as_mut() {
+                            p.pts = pts;
+                        }
+                    }
+                    // Failed (reported) or cancelled: no line to place.
+                    None => self.tool.iso_preview = None,
                 }
             }
             None => ctx.request_repaint_after(std::time::Duration::from_millis(30)),
@@ -814,6 +821,12 @@ impl AppState {
             }
             return;
         };
+        // Only the line that is shown is placed: none while it is still
+        // being computed (or when there is none on this face).
+        if prev.pts.is_empty() {
+            return;
+        }
+        self.compute.drop_iso();
         let op = Op::Iso {
             body: Some(prev.body),
             face: prev.face.0,
@@ -909,7 +922,7 @@ impl AppState {
         }
         // While a Cut computes, its path is not edited (finishing it
         // clears the path).
-        if self.refuse_if_busy() {
+        if self.refuse_unless_kernel_free() {
             return;
         }
         // Clicking the first point again closes the loop.
@@ -950,6 +963,10 @@ impl AppState {
     // ------------------------------------------------------------ weld, collapse, remove
 
     pub fn weld(&mut self, from: usize, to: usize) {
+        // The source pick stays while the weld would be refused.
+        if self.refuse_if_busy() {
+            return;
+        }
         self.tool.weld_from = None;
         if self.is_locked(self.vd.verts[from].body) || self.is_locked(self.vd.verts[to].body) {
             self.toast(ToastKind::Info, S::TOAST_LOCKED_SKIPPED);

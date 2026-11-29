@@ -369,6 +369,7 @@ pub const IMPORT_WAITS_FOR_COMPUTE: &str =
     "The import is ready. It is added once the running computation ends.";
 pub const COMPUTE_STOPPING: &str =
     "A cancelled computation is still stopping. Try again in a moment.";
+pub const COMPUTE_PREVIEW_BUSY: &str = "A preview is still being computed. Try again in a moment.";
 pub const COMPUTE_LOST: &str = "the computation ended without a result";
 pub const COMPARE_BEFORE: &str = "Before";
 pub const COMPARE_AFTER: &str = "After";

@@ -802,7 +802,10 @@ it.
   the line the Iso tool previews under the pointer (a through walk can
   cross many faces). Each runs on a copy of the scene that shares its
   data; the window keeps drawing the scene as it was until the result is
-  there. One computation (the Iso preview aside) runs at a time.
+  there. One computation (the Iso preview aside) runs at a time. A mesh
+  tool with values also stores and validates its result there, and opens
+  (or closes again, when nothing changed) its preview; the window only
+  takes the result.
 - **Indicator**: once a computation has run 300 ms, a bar over the
   viewport (where the preview bar sits) says what runs ("Working on
   Connect…"), for how long, with **Cancel**; Esc cancels too (after the
@@ -827,12 +830,17 @@ it.
   recovery, switching between CAD and mesh mode, mesh edits. A spread
   tool's count changed by the wheel or the panel, and a mesh tool's value
   changed in the panel, are held instead: the newest value runs once the
-  computation ends (the bar says so), with the selection they were made
-  for. A finished import waits too. Views, navigation, selection, panels,
-  menus, export and *Help > Report a problem…* keep working.
+  computation ends and the view shows its result (the bar says so), with
+  the selection and the tool they were made for (a tool picked meanwhile
+  is not run by them). A finished import waits too. Views, navigation,
+  selection, panels, menus and *Help > Report a problem…* keep working.
+  Quitting is allowed: the unsaved-changes prompt still comes first, and
+  the computation's result is dropped.
 - **The CAD kernel serves one call at a time** (§3.4), and a computation
-  may be inside a long one. So while a computation runs, or a cancelled
-  one has not stopped yet, the UI thread makes no kernel calls: the Iso
+  may be inside a long one. So while a computation runs, a cancelled one
+  has not stopped yet, or the Iso line's own worker (or the one it
+  replaced) still runs, the UI thread makes no kernel calls and does not
+  evaluate: the Iso
   line and Cut's snapping under the pointer pause, a display change
   (wireframe, preview display, hiding, the compare view) shows once the
   computation ends, the Statistics and History panels show what they
@@ -840,12 +848,13 @@ it.
   tint pauses, autosave and a finished import wait until then, the
   report adds the open scene's copy only then (saving the report before
   says so; its steps are taken again with the copy, so both describe the
-  same document), *Check output mesh* is refused, and input that changes
-  the document stays refused ("A cancelled computation is still
-  stopping"). The Iso line under the pointer is built again once the
-  kernel is free, also when the pointer has not moved. A new pointer
-  position also waits for the worker of the previous position's Iso line,
-  which is cancelled but may be inside a kernel call.
+  same document), and the commands that use the kernel here are refused:
+  *Check output mesh*, save, open, new, recover, export and Send to
+  Blender, switching to mesh mode, mesh edits and Cut's points ("A preview
+  is still being computed" while only an Iso worker runs). The Iso line
+  under the pointer is built again once the kernel is free, also when the
+  pointer has not moved; leaving the Iso tool or mesh-mode entry cancels
+  its worker. An Iso click places only a line that is shown.
 - Selection and tool state that follow an op (Collapse and Remove clear
   the edges they took, Cut clears its path, Show ends a view-only hide)
   change only once the op is accepted; a cancelled or refused op leaves

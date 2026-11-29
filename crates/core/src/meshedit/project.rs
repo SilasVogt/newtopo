@@ -75,6 +75,7 @@ pub fn stay_on_surface(
     }
     let mut best: BTreeMap<u32, (f64, DVec3)> = BTreeMap::new();
     for (f, vs) in &by_face {
+        crate::cancel::check();
         let pts: Vec<DVec3> = vs.iter().map(|&v| m.positions[v as usize]).collect();
         let res = project(*f, &pts);
         for (k, &v) in vs.iter().enumerate() {

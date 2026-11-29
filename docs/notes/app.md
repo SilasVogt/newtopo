@@ -193,6 +193,14 @@ command degrades gracefully with no scene.
     moves on) built from `Scene::iso_preview_job`, which holds the body's
     data instead of the scene. Tests hold a worker with
     `Compute::test_hold`.
+    The UI thread asks one question before any kernel call or evaluation:
+    `Compute::kernel_free()` (no computation running or stopping, no Iso
+    view worker alive); passive readers wait (`may_evaluate`, view and
+    mesh rebuilds, hover previews, autosave, held import, report scene
+    copy), commands that need the kernel refuse
+    (`refuse_unless_kernel_free`). Mesh tools with values store and
+    validate on the worker's fork (`Store::Done`), then the fork is
+    adopted.
 32. **Check output mesh** (Edit menu / palette) runs `Scene::validate_all`
     and toasts the problem kinds; History tooltips show `dormant_reasons`.
 26. (Superseded in round 3: copy/paste and Tab flip are wired.) **Copy/paste rules** (Ctrl+C/V) and **Connect Tab flip** used to toast "not

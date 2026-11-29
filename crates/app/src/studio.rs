@@ -398,7 +398,7 @@ impl AppState {
     }
 
     fn bridge_send(&mut self, host: Host) {
-        if self.blocked_by_preview() {
+        if self.blocked_by_preview() || self.refuse_unless_kernel_free() {
             return;
         }
         let Some(items) = self.export_items() else {

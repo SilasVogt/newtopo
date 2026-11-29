@@ -113,6 +113,7 @@ pub fn cleanup(
     let cos_straight = p.straight_angle_deg.to_radians().cos();
     let (mut merged, mut short, mut slid, mut dissolved) = (0, 0, 0, 0);
     for _ in 0..MAX_ROUNDS {
+        crate::cancel::check();
         let mut changed = false;
         let m = merge_close(&mut w, p.merge_distance);
         let s = collapse_short(&mut w, p.short_edge);
