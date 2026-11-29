@@ -824,9 +824,16 @@ it.
   recovery, switching between CAD and mesh mode, mesh edits. A spread
   tool's count changed by the wheel or the panel, and a mesh tool's value
   changed in the panel, are held instead: the newest value runs once the
-  computation ends (the bar says so). A finished import waits too. Views,
-  navigation, selection, panels, menus, export, autosave and *Help >
-  Report a problem…* keep working.
+  computation ends (the bar says so), with the selection they were made
+  for. A finished import waits too. Views, navigation, selection, panels,
+  menus, export and *Help > Report a problem…* keep working.
+- **The CAD kernel serves one call at a time** (§3.4), and a computation
+  may be inside a long one. So while a computation runs, or a cancelled
+  one has not stopped yet, the UI thread makes no kernel calls: the Iso
+  line and Cut's snapping under the pointer pause, autosave waits (it runs
+  once the computation ends), the report adds the open scene's copy only
+  then (saving the report before says so), and input that changes the
+  document stays refused ("A cancelled computation is still stopping").
 - An engine failure (panic) in a computation keeps the document as it was
   and is reported like any caught engine panic (§5.11).
 - The problem report names the computation that was running when it was

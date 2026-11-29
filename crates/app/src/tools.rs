@@ -395,12 +395,21 @@ impl AppState {
         if coalesce {
             self.tool.wheel_last = Some(self.time);
         }
-        // While the last values still compute, the newest wait and run
-        // when it ends (a wheel gesture makes many).
-        if self.hold_if_busy(crate::compute::Held::Segment(coalesce)) {
+        // The ops for the selection and values as they are now. While the
+        // last values still compute, these wait and run when it ends (a
+        // wheel gesture makes many; the newest wins).
+        let ops = self.segment_ops();
+        if self.hold_if_busy(crate::compute::Held::Segment(ops.clone(), coalesce)) {
             return;
         }
-        let ops = self.segment_ops();
+        self.apply_segment_ops(ops, coalesce);
+    }
+
+    /// Apply a spread tool's ops (see [`AppState::apply_segment`]).
+    pub fn apply_segment_ops(&mut self, ops: Vec<Op>, coalesce: bool) {
+        if coalesce {
+            self.tool.wheel_last = Some(self.time);
+        }
         let then = |st: &mut AppState, outs: &[newtopo_core::ops::OpOutcome]| {
             st.tool.last_lines_added = Some(outs.iter().map(|o| o.lines_added).sum());
         };
@@ -608,7 +617,10 @@ impl AppState {
                 true
             }
             (Tool::Cut, Key::Backspace) => {
-                self.tool.cut.pop();
+                // The path may be the one computing as a Cut right now.
+                if !self.refuse_if_busy() {
+                    self.tool.cut.pop();
+                }
                 true
             }
             _ => false,
@@ -652,6 +664,12 @@ impl AppState {
         }
         // A line still computing for the old position is not needed.
         self.compute.iso = None;
+        // The preview needs the CAD kernel, which a running computation
+        // may hold for long (SPEC §5.12).
+        if self.compute.kernel_busy() {
+            self.tool.iso_preview = None;
+            return;
+        }
         self.tool.iso_preview = match self.hover {
             Some(Hover::Face(f, p)) => self.iso_preview_for(f, p),
             _ => None,
@@ -882,6 +900,11 @@ impl AppState {
     pub fn cut_click(&mut self, p: Pos2) {
         if self.is_demo() {
             self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY);
+            return;
+        }
+        // While a Cut computes, its path is not edited (finishing it
+        // clears the path).
+        if self.refuse_if_busy() {
             return;
         }
         // Clicking the first point again closes the loop.

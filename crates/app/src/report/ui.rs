@@ -203,6 +203,11 @@ impl AppState {
         if !d.choices.model || d.scene != SceneCopy::NotYet {
             return;
         }
+        // Writing the scene needs the CAD kernel, which a running
+        // computation may hold for long (SPEC §5.12): copy it later.
+        if self.compute.kernel_busy() {
+            return;
+        }
         let Some(title) = d.scene_title.clone() else {
             d.scene = SceneCopy::Failed;
             return;
@@ -240,6 +245,14 @@ impl AppState {
     /// path when saved.
     pub(crate) fn save_report(&mut self) -> Option<PathBuf> {
         self.ensure_scene_copy();
+        if self
+            .ui
+            .report
+            .as_ref()
+            .is_some_and(|d| d.choices.model && d.scene == SceneCopy::NotYet)
+        {
+            self.toast(ToastKind::Warn, S::REPORT_SCENE_WAITS);
+        }
         let d = self.ui.report.as_mut()?;
         let path = match d.save_to.clone() {
             Some(p) => p,

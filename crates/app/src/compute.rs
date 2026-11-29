@@ -83,10 +83,11 @@ struct Stopping {
 /// Input held while a computation runs, run once it ends (the newest
 /// wins): a spread tool's count changed by the wheel or the panel, and a
 /// mesh tool's values changed in the panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Held {
-    /// [`AppState::apply_segment`] with this `coalesce`.
-    Segment(bool),
+    /// A spread tool's ops (as built from the selection and values when
+    /// they were held) and whether they join the wheel gesture.
+    Segment(Vec<newtopo_core::Op>, bool),
     /// [`AppState::mesh_params_changed`].
     MeshParams,
 }
@@ -192,6 +193,15 @@ impl Compute {
 
     pub fn busy(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// A computation runs, or a cancelled one has not stopped yet: either
+    /// may be inside a long call into the CAD kernel, which serves one call
+    /// at a time, so the UI thread makes no kernel calls of its own
+    /// (hover previews, autosave, the report's scene copy) and changes
+    /// nothing.
+    pub fn kernel_busy(&self) -> bool {
+        self.running.is_some() || self.stopping.iter().any(|s| !s.handle.is_finished())
     }
 
     /// Screenshots: make the running computation look as if it started
@@ -356,6 +366,14 @@ impl AppState {
             true
         });
         let Some(r) = self.compute.running.as_mut() else {
+            // Input held while a cancelled computation was stopping.
+            if self.compute.held.is_some() {
+                if self.compute.kernel_busy() {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                } else {
+                    self.run_held();
+                }
+            }
             return;
         };
         match r.rx.try_recv() {
@@ -469,10 +487,11 @@ impl AppState {
     /// runs: a toast says so (not more than one every 1.5 s). True when
     /// refused.
     pub fn refuse_if_busy(&mut self) -> bool {
-        let Some((label, _)) = self.compute.running() else {
-            return false;
+        let msg = match self.compute.running() {
+            Some((label, _)) => format!("{} {label}. {}", S::COMPUTE_BUSY, S::COMPUTE_BUSY_HINT),
+            None if self.compute.kernel_busy() => S::COMPUTE_STOPPING.to_string(),
+            None => return false,
         };
-        let msg = format!("{} {label}. {}", S::COMPUTE_BUSY, S::COMPUTE_BUSY_HINT);
         let quiet = self
             .compute
             .last_refusal
@@ -486,11 +505,11 @@ impl AppState {
 
     /// Run input held while the last computation ran.
     fn run_held(&mut self) {
-        if self.compute.busy() {
+        if self.compute.kernel_busy() {
             return;
         }
         match self.compute.held.take() {
-            Some(Held::Segment(coalesce)) => self.apply_segment(coalesce),
+            Some(Held::Segment(ops, coalesce)) => self.apply_segment_ops(ops, coalesce),
             Some(Held::MeshParams) => self.mesh_params_changed(),
             None => {}
         }
@@ -499,7 +518,7 @@ impl AppState {
     /// Hold input for when the running computation ends. True if one is
     /// running (the input is then held, not run).
     pub fn hold_if_busy(&mut self, h: Held) -> bool {
-        if !self.compute.busy() {
+        if !self.compute.kernel_busy() {
             return false;
         }
         self.compute.held = Some(h);

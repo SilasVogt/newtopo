@@ -432,6 +432,12 @@ impl AppState {
         });
         self.ui_pointer = pos;
         let new = pos.and_then(|p| match self.tool.active {
+            // Cut's snapping asks the CAD kernel, which a running
+            // computation may hold for long (SPEC §5.12).
+            Tool::Cut if self.compute.kernel_busy() => {
+                self.tool.cut_hover = None;
+                self.pick_at(p, self.pick_kind())
+            }
             Tool::Cut => {
                 let c = self.cut_pick(p);
                 let h = c.as_ref().map(|c| c.hover);

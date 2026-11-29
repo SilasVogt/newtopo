@@ -367,6 +367,8 @@ pub const COMPUTE_LONG: &str =
 pub const COMPUTE_REPORT: &str = "Report a problem…";
 pub const IMPORT_WAITS_FOR_COMPUTE: &str =
     "The import is ready. It is added once the running computation ends.";
+pub const COMPUTE_STOPPING: &str =
+    "A cancelled computation is still stopping. Try again in a moment.";
 pub const COMPUTE_LOST: &str = "the computation ended without a result";
 pub const COMPARE_BEFORE: &str = "Before";
 pub const COMPARE_AFTER: &str = "After";
@@ -453,6 +455,8 @@ pub const REPORT_MODEL: &str = "The model";
 pub const REPORT_MODEL_NONE: &str = "No model open";
 pub const REPORT_MODEL_SCENE: &str = "the open scene";
 pub const REPORT_SCENE_FAILED: &str = "The open scene couldn't be copied into the report";
+pub const REPORT_SCENE_WAITS: &str =
+    "Saved without the open scene: it can be copied once the running computation ends.";
 pub const REPORT_PC: &str = "PC details";
 pub const REPORT_PC_DESC: &str = "System, graphics card, memory";
 pub const REPORT_COMMENT_HINT: &str = "What were you doing? (optional)";

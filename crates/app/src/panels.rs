@@ -349,16 +349,17 @@ impl AppState {
                     });
                 }
                 OutlinerAction::BodyLocked(id, v) if self.doc.has_scene() => {
-                    if self
-                        .apply(Op::SetBodyLocked {
+                    self.apply_then(
+                        Op::SetBodyLocked {
                             body: id,
                             locked: v,
-                        })
-                        .is_some()
-                        && v
-                    {
-                        self.sel.objects.remove(&id);
-                    }
+                        },
+                        move |st, _| {
+                            if v {
+                                st.sel.objects.remove(&id);
+                            }
+                        },
+                    );
                 }
                 OutlinerAction::SetActive(id) => {
                     if self.doc.has_scene() {

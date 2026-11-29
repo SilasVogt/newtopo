@@ -2614,10 +2614,11 @@ fn release(hold: &std::sync::atomic::AtomicBool) {
     hold.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Frames until the running computation was taken (at most 10 s).
+/// Frames until the running computation was taken and a cancelled one
+/// has stopped (at most 10 s).
 fn frames_until_done(h: &mut Harness) {
     let t0 = std::time::Instant::now();
-    while h.app.st.compute.busy() {
+    while h.app.st.compute.kernel_busy() {
         assert!(t0.elapsed().as_secs() < 10, "the computation ends");
         h.frames(1);
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -2703,7 +2704,7 @@ fn a_cancelled_op_leaves_the_document_unchanged() {
     assert!(!h.app.st.doc.is_dirty() || rev == h.app.st.doc.revision);
     // The worker stops at its next check; nothing of it arrives.
     release(&hold);
-    h.frames(5);
+    frames_until_done(&mut h);
     assert!(std::sync::Arc::ptr_eq(
         &h.app.st.doc.scene.as_ref().unwrap().doc_arc(),
         &before
@@ -2728,6 +2729,7 @@ fn a_cancelled_undo_keeps_the_document() {
     assert!(h.app.st.compute.busy());
     assert!(h.app.st.cancel_compute());
     release(&hold);
+    frames_until_done(&mut h);
     assert!(std::sync::Arc::ptr_eq(
         &h.app.st.doc.scene.as_ref().unwrap().doc_arc(),
         &before
@@ -2755,10 +2757,13 @@ fn counts_changed_while_computing_are_held_and_applied() {
     assert!(h.app.st.compute.busy());
     h.app.st.tool.seg.u = 5;
     h.app.st.apply_segment(true);
-    assert_eq!(
+    assert!(matches!(
         h.app.st.compute.held,
-        Some(crate::compute::Held::Segment(true))
-    );
+        Some(crate::compute::Held::Segment(_, true))
+    ));
+    // Selecting another face meanwhile does not move the held count there.
+    h.app.st.sel.faces.clear();
+    h.app.st.sel.faces.insert((b, FaceId(1)));
     h.app.st.compute.test_hold = None;
     release(&hold);
     frames_until_done(&mut h);
@@ -2771,6 +2776,36 @@ fn counts_changed_while_computing_are_held_and_applied() {
         _ => None,
     });
     assert_eq!(u, Some(5), "the newest count is in the document");
+    let other: Vec<u32> = s
+        .doc()
+        .rules
+        .iter()
+        .filter_map(|r| match &r.rule {
+            newtopo_core::doc::Rule::Grid { count_u, patch, .. } if patch.face == FaceId(1) => {
+                Some(*count_u)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(other, vec![4], "the face selected meanwhile keeps its grid");
+}
+
+/// The Cut path can't be edited while a Cut computes (finishing it clears
+/// the path, which would drop points added meanwhile).
+#[test]
+fn the_cut_path_is_kept_while_a_cut_computes() {
+    let (mut h, _) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Cut);
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 4));
+    let before = h.app.st.tool.cut.clone();
+    let at = h.app.st.view.rect.center();
+    h.app.st.cut_click(at);
+    assert_eq!(h.app.st.tool.cut, before, "no point added");
+    assert!(toast_has(&h, crate::strings::COMPUTE_BUSY));
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
 }
 
 /// Help > Report a problem works while a computation runs, and the report
@@ -2829,6 +2864,7 @@ fn a_cancelled_mesh_tool_changes_nothing() {
     release(&hold);
     assert!(!h.app.st.compute.busy());
     assert!(h.app.st.compute.held.is_none(), "held values go with it");
+    frames_until_done(&mut h);
     assert_eq!(mesh_of(&h, b), before);
     assert!(!h.app.st.doc.in_preview());
     assert_eq!(h.app.st.sel, sel);

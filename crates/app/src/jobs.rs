@@ -800,8 +800,12 @@ impl AppState {
         if self.screenshot_mode || self.prefs.autosave_minutes == 0 {
             return;
         }
-        // A running computation doesn't stop it: the autosave holds the
-        // document as it was before it, which is what Cancel keeps.
+        // Writing needs the CAD kernel, which a running computation may
+        // hold for long: autosave waits (the deadline stays, so it runs
+        // once the computation ends).
+        if self.compute.kernel_busy() {
+            return;
+        }
         // Wake up for the deadline even when the user is idle.
         if let Some(wait) = autosave_wait(
             self.doc.is_dirty(),
