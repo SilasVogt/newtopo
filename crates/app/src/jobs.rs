@@ -170,7 +170,8 @@ pub struct Jobs {
     import: Option<ImportJob>,
     export: Option<ExportJob>,
     /// A finished import that waits for the open preview to be applied or
-    /// discarded: added to a previewed scene, Discard would remove it.
+    /// discarded: a preview is one step that Discard puts back exactly
+    /// (SPEC §4.7), and an import is not part of it.
     held_import: Option<(PathBuf, ImportedFile, Vec<ImportChoice>)>,
 }
 
