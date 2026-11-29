@@ -353,6 +353,21 @@ pub const PREVIEW_PENDING: &str = "Apply or discard the preview first";
 pub const IMPORT_WAITS_FOR_PREVIEW: &str =
     "The import is ready. It is added once you apply or discard the preview.";
 pub const PREVIEW_DISCARDED: &str = "Preview discarded";
+
+// Long computations (SPEC §5.12).
+pub const COMPUTE_WORKING: &str = "Working on";
+pub const COMPUTE_CANCEL: &str = "Cancel";
+pub const COMPUTE_CANCEL_HINT: &str = "Stop and keep the model as it was  (Esc)";
+pub const COMPUTE_CANCELLED: &str = "cancelled. Nothing was changed.";
+pub const COMPUTE_BUSY: &str = "Still working on";
+pub const COMPUTE_BUSY_HINT: &str = "Wait for it, or cancel it (Esc).";
+pub const COMPUTE_HELD: &str = "· your newest values run next";
+pub const COMPUTE_LONG: &str =
+    "This is taking much longer than usual and may not finish. Cancel keeps the model as it was.";
+pub const COMPUTE_REPORT: &str = "Report a problem…";
+pub const IMPORT_WAITS_FOR_COMPUTE: &str =
+    "The import is ready. It is added once the running computation ends.";
+pub const COMPUTE_LOST: &str = "the computation ended without a result";
 pub const COMPARE_BEFORE: &str = "Before";
 pub const COMPARE_AFTER: &str = "After";
 pub const AUTOFILL_EXPLAIN: &str = "Auto-fill closes the polygons left between your lines and the CAD edges: it connects vertices that already exist into quads and triangles. It adds edges, never new vertices, and only runs while you have it switched on.";

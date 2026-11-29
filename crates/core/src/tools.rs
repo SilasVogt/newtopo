@@ -1852,6 +1852,7 @@ pub fn iso_walk_within(
     let start: Way = vec![(face, dir == IsoDir::U, false)];
     let mut queue = std::collections::VecDeque::from([(face, dir, value, start)]);
     while let Some((f, d, v, way)) = queue.pop_front() {
+        crate::cancel::check();
         let fg = ctx.face(f);
         let di = if d == IsoDir::U { 0 } else { 1 };
         let abs = eval::lines::iso_abs(fg, di, v);

@@ -44,6 +44,18 @@ struct BodyCache {
     edge_polylines: Vec<Vec<DVec3>>,
 }
 
+/// A scene owns the kernel bodies it loaded (or was handed through
+/// [`Scene::add_kernel_body`]): the body is unloaded when the last scene
+/// using it is dropped, so opening a new scene does not leak the old
+/// model's native data. A scene and its forks ([`Scene::fork`]) share the
+/// cache, so dropping a fork leaves the body loaded. Bodies of other
+/// scenes sharing the kernel are untouched.
+impl Drop for BodyCache {
+    fn drop(&mut self) {
+        self.ctx.kernel.unload(self.ctx.kbody);
+    }
+}
+
 /// Where an open preview started.
 struct PreviewMark {
     doc: Arc<Document>,
@@ -65,18 +77,18 @@ pub struct Scene {
     /// Open preview: changes are shown but not yet applied (see
     /// [`Scene::begin_preview`]).
     preview: Option<PreviewMark>,
-    bodies: BTreeMap<BodyId, BodyCache>,
-    evals: BTreeMap<BodyId, (u64, BodyEval)>,
+    bodies: BTreeMap<BodyId, Arc<BodyCache>>,
+    evals: BTreeMap<BodyId, (u64, Arc<BodyEval>)>,
     stashed: Option<(u64, BodyId, BodyEval)>,
     outputs: Vec<OutputMesh>,
-    links: HashMap<BodyId, crate::link::LinkSets>,
-    mirrors: HashMap<(BodyId, crate::doc::Axis), crate::link::FaceMap>,
+    links: HashMap<BodyId, Arc<crate::link::LinkSets>>,
+    mirrors: HashMap<(BodyId, crate::doc::Axis), Arc<crate::link::FaceMap>>,
     caches: std::sync::Mutex<HashMap<BodyId, eval::cache::EvalCache>>,
     /// Mesh mode: evaluated output baked into an `EditMesh`, per body,
     /// keyed by the body's evaluation fingerprint.
     baked: HashMap<BodyId, (u64, Arc<crate::meshedit::EditMesh>)>,
     /// Edited meshes converted to output, keyed by the mesh they came from.
-    mesh_outputs: HashMap<BodyId, (Arc<crate::meshedit::EditMesh>, OutputMesh)>,
+    mesh_outputs: HashMap<BodyId, (Arc<crate::meshedit::EditMesh>, Arc<OutputMesh>)>,
     /// The document right after the last `set_meshes`/`amend_meshes`.
     amend_mark: Option<Arc<Document>>,
 }
@@ -131,6 +143,53 @@ impl Scene {
 
     pub fn doc(&self) -> &Document {
         &self.doc
+    }
+
+    /// A copy of the scene to compute on elsewhere (a worker thread), for
+    /// the price of a few reference counts: the document and its undo
+    /// history are shared snapshots, the per-body kernel data, evaluations,
+    /// link sets and baked meshes are shared, and the evaluation caches are
+    /// copied (their entries are shared). Changing the fork never changes
+    /// this scene; keep the fork to accept what it did, or drop it to throw
+    /// that away (cancel). Both use the same kernel bodies, which stay
+    /// loaded while either scene exists.
+    pub fn fork(&self) -> Scene {
+        Scene {
+            kernel: self.kernel.clone(),
+            doc: self.doc.clone(),
+            undo: self.undo.clone(),
+            redo: self.redo.clone(),
+            saved: self.saved.clone(),
+            coalesce: self.coalesce,
+            preview: self.preview.as_ref().map(|m| PreviewMark {
+                doc: m.doc.clone(),
+                undo: m.undo.clone(),
+                redo: m.redo.clone(),
+            }),
+            bodies: self.bodies.clone(),
+            evals: self.evals.clone(),
+            stashed: None,
+            outputs: vec![],
+            links: self.links.clone(),
+            mirrors: self.mirrors.clone(),
+            caches: std::sync::Mutex::new(self.caches_lock().clone()),
+            baked: self.baked.clone(),
+            mesh_outputs: self.mesh_outputs.clone(),
+            amend_mark: self.amend_mark.clone(),
+        }
+    }
+
+    /// Every body's output is evaluated for the current document, so
+    /// reading it ([`Scene::output`], [`Scene::eval`]) computes nothing.
+    pub fn is_evaluated(&self) -> bool {
+        self.doc.bodies.iter().all(|b| {
+            !self.bodies.contains_key(&b.id)
+                || self.doc.meshes.contains_key(&b.id)
+                || self
+                    .evals
+                    .get(&b.id)
+                    .is_some_and(|(f, _)| *f == self.fingerprint(b.id))
+        })
     }
 
     /// The shared document snapshot (cheap clone).
@@ -231,10 +290,10 @@ impl Scene {
         let edge_polylines = ctx.topo.edge_ids().map(|e| ctx.edge_polyline(e)).collect();
         self.bodies.insert(
             id,
-            BodyCache {
+            Arc::new(BodyCache {
                 ctx,
                 edge_polylines,
-            },
+            }),
         );
         // An import is not an undo step (SPEC §4.7): the new body is added to
         // every stored snapshot too, so Undo and Redo never unload it.
@@ -384,6 +443,7 @@ impl Scene {
             .collect();
         let mut fresh: Vec<(BodyId, u64, BodyEval)> = Vec::new();
         for b in ids {
+            crate::cancel::check();
             let fp_new = self.fingerprint_of(&doc, b);
             if self.evals.get(&b).is_some_and(|(f, _)| *f == fp_new) {
                 continue;
@@ -414,7 +474,7 @@ impl Scene {
         }
         self.commit(doc);
         for (b, fp, ev) in fresh {
-            self.evals.insert(b, (fp, ev));
+            self.evals.insert(b, (fp, Arc::new(ev)));
         }
         Ok(())
     }
@@ -640,9 +700,9 @@ impl Scene {
             let cache = caches.entry(body).or_default();
             let ev = eval::evaluate_with(&c.ctx, &self.doc, body, cache);
             drop(caches);
-            self.evals.insert(body, (fp, ev));
+            self.evals.insert(body, (fp, Arc::new(ev)));
         }
-        self.evals.get(&body).map(|(_, e)| e)
+        self.evals.get(&body).map(|(_, e)| &**e)
     }
 
     /// Evaluate a body for a candidate document (no caching).
@@ -759,9 +819,11 @@ impl Scene {
 
     /// Patches of a body with bend class and owning spread rule.
     pub fn patches(&mut self, body: BodyId) -> Vec<PatchInfo> {
-        let Some(ev) = self.eval(body).cloned() else {
+        if self.eval(body).is_none() {
             return vec![];
-        };
+        }
+        // The shared evaluation, not a copy of its mesh.
+        let ev = self.evals[&body].1.clone();
         let c = &self.bodies[&body];
         ev.patches
             .iter()
@@ -1028,10 +1090,10 @@ impl Scene {
             remap.insert(b.id, kbody);
             scene.bodies.insert(
                 kbody,
-                BodyCache {
+                Arc::new(BodyCache {
                     ctx,
                     edge_polylines,
-                },
+                }),
             );
         }
         if remap.iter().any(|(a, b)| a != b) {
@@ -1082,18 +1144,6 @@ impl Scene {
         self.eval(body)
             .map(|e| e.lines_per_rule.clone())
             .unwrap_or_default()
-    }
-}
-
-/// A scene owns the kernel bodies it loaded (or was handed through
-/// [`Scene::add_kernel_body`]) and unloads them when dropped, so opening a
-/// new scene does not leak the old model's native data. Bodies of other
-/// scenes sharing the kernel are untouched.
-impl Drop for Scene {
-    fn drop(&mut self) {
-        for c in self.bodies.values() {
-            self.kernel.unload(c.ctx.kbody);
-        }
     }
 }
 

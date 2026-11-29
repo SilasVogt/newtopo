@@ -63,11 +63,10 @@ command degrades gracefully with no scene.
 
 ## App decisions (SPEC gaps)
 
-1. **Engine guard.** Every `Scene` call goes through `docstate::guard`
-   (`catch_unwind`), so `todo!()` stubs show a toast instead of aborting.
-   A panic inside `apply` marks the document changed and blocks further
-   `apply` calls until a new scene is loaded (the scene may be half-modified).
-   Remove once the facade is complete.
+1. **Engine guard.** Every `Scene` call on the UI thread goes through
+   `docstate::guard` (`catch_unwind`), so `todo!()` stubs show a toast
+   instead of aborting. Ops run on a fork in `compute.rs` (decision 33): a
+   panic there drops the fork, so the document stays as it was.
 2. **Kernel**: `docstate::make_kernel()` = `newtopo_kernel::default_kernel()`.
    Without the `occt` feature, import shows "This build has no CAD import".
    **Kernel calls take the kernel's body handle** (`scene.ctx(body).kbody`),
@@ -88,9 +87,8 @@ command degrades gracefully with no scene.
    `Op::Iso` takes `value` and `seed` normalised to the face's parameter range
    (0..1). The app normalises the projected uv with `SurfaceInfo::u_range` /
    `v_range`.
-8. **Iso preview** samples the iso line via `kernel.face_eval` and clips with
-   `face_classify_uv` (96 samples). Through mode can't be previewed across
-   faces without an engine query.
+8. **Iso preview** comes from `Scene::iso_preview` (through mode included),
+   computed off the UI thread (decision 33).
 9. **Wheel coalescing** (SPEC §4.7, 400 ms): `Scene::apply_coalesced` per
    tick; the frame loop calls `end_coalesce` after 400 ms without ticks.
    Multi-op actions (collapse of several edges, batch rename, Slice on several
@@ -173,6 +171,27 @@ command degrades gracefully with no scene.
     through `embed-resource` (a `cfg(windows)` build-dependency, resource
     script `crates/app/newtopo.rc`); a missing resource compiler only warns.
     Not built on Windows from here — please check it in Windows CI.
+33. **Long computations** (SPEC §5.12, `compute.rs`). `Scene` is `Send`;
+    `Scene::fork` shares the document, history, per-body kernel data
+    (`Arc<BodyCache>`, which unloads its kernel body when the last fork
+    drops it) and evaluations, and copies the eval caches (their entries
+    are `Arc`s). `AppState::start_compute(label, job, done)` runs
+    `job(&mut fork)` on a `compute` thread inside `core::cancel::run`;
+    `done` gets `Ok((fork, value))` and decides what to keep (ops, undo,
+    redo, discard: `DocState::adopt(fork)`; refusals drop it). Cancel sets
+    the flag and calls `done(Err(Cancelled))` at once without waiting: the
+    open scene was never touched. `core::cancel::check()` unwinds with a
+    `Cancelled` payload via `resume_unwind`, so the panic hook (and the
+    crash file) never sees a cancel; `guard`-style catches must pass it on
+    (`cancel::resume_if_cancel`). Op jobs end with `scene.output()`, so the
+    view rebuild after `adopt` evaluates nothing. Callers that need an
+    op's outcome use `apply_then` / `apply_group_then`; `apply` still
+    returns it when the computation finished inside the call
+    (`Compute::sync`, on in `--shot` runs and the UI tests). The hovered
+    iso line is a `ViewJob` (dropped, and so cancelled, when the pointer
+    moves on) built from `Scene::iso_preview_job`, which holds the body's
+    data instead of the scene. Tests hold a worker with
+    `Compute::test_hold`.
 32. **Check output mesh** (Edit menu / palette) runs `Scene::validate_all`
     and toasts the problem kinds; History tooltips show `dormant_reasons`.
 26. (Superseded in round 3: copy/paste and Tab flip are wired.) **Copy/paste rules** (Ctrl+C/V) and **Connect Tab flip** used to toast "not
@@ -260,4 +279,5 @@ them.
 | Orbit camera, framing, projection matrices (depth 0..1) | Standard formulas; own implementation |
 | Edge loop / ring / face strip walks over the output mesh | Own design from SPEC §6.14 |
 | Fuzzy command matching (subsequence with word-start and run bonuses) | Own design |
+| Background computations: work on a forked scene, cooperative cancel by unwinding with a marker payload (`core::cancel`), drop the fork on cancel | Own design (uses only `std::panic::resume_unwind` / `catch_unwind` as documented in the Rust standard library) |
 | Themes, icons, logo, colours, wording | Own design (no third-party art); fonts: Noto Sans (SIL OFL 1.1) |

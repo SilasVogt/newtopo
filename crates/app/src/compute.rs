@@ -1,0 +1,608 @@
+//! Long computations off the UI thread, with Cancel (SPEC §5.12).
+//!
+//! A computation runs on a **fork** of the open scene ([`Scene::fork`]: the
+//! document, undo history and caches are shared snapshots, so a fork is
+//! cheap) on a worker thread, while the UI keeps drawing the scene as it
+//! was. When it finishes, its `done` handler decides what to keep (for an
+//! op that was accepted: the fork becomes the scene). **Cancel** sets the
+//! core's cancel flag ([`newtopo_core::cancel`]), which stops the work at
+//! its next check, and throws the fork away at once: the open scene was
+//! never touched, so nothing needs undoing and no cache is half written.
+//! A worker that does not reach a check is left to finish in the
+//! background; its result is dropped.
+//!
+//! One computation runs at a time. While it runs, input that would change
+//! the document is refused with a toast (or, for a tool's live values,
+//! held and run when it ends: [`Held`]). Tests and screenshot runs set
+//! [`Compute::sync`]: the computation then finishes inside the call that
+//! starts it, so they stay deterministic.
+
+use crate::app::AppState;
+use crate::report::crash::Failure;
+use crate::strings as S;
+use crate::toasts::ToastKind;
+use egui::{Color32, RichText};
+use newtopo_core::Scene;
+use std::any::Any;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
+
+/// The working indicator appears once a computation has run this long.
+pub const SHOW_AFTER: Duration = Duration::from_millis(300);
+/// A computation running longer than this is called out as unusually
+/// long (it is never stopped without the user's Cancel).
+pub const LONG_AFTER: Duration = Duration::from_secs(30);
+/// A cancelled worker that has not stopped after this long is logged.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// How a computation ended without a result.
+#[derive(Clone, Debug)]
+pub enum Ended {
+    /// The user cancelled it (Cancel or Esc).
+    Cancelled,
+    /// The engine panicked; the failure is queued for the report dialog.
+    Failed,
+}
+
+/// What a finished computation hands its `done` handler: the fork it ran
+/// on and the job's value.
+pub type Outcome<R> = Result<(Scene, R), Ended>;
+
+type Done = Box<dyn FnOnce(&mut AppState, Outcome<Box<dyn Any + Send>>)>;
+
+struct WorkerResult {
+    scene: Scene,
+    value: Result<Box<dyn Any + Send>, WorkerEnd>,
+}
+
+enum WorkerEnd {
+    Cancelled,
+    Failed(Failure),
+}
+
+struct Running {
+    label: String,
+    started: Instant,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<WorkerResult>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    done: Done,
+    warned_long: bool,
+}
+
+/// A cancelled worker that is still finishing.
+struct Stopping {
+    label: String,
+    since: Instant,
+    handle: std::thread::JoinHandle<()>,
+    logged: bool,
+}
+
+/// Input held while a computation runs, run once it ends (the newest
+/// wins): a spread tool's count changed by the wheel or the panel, and a
+/// mesh tool's values changed in the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// [`AppState::apply_segment`] with this `coalesce`.
+    Segment(bool),
+    /// [`AppState::mesh_params_changed`].
+    MeshParams,
+}
+
+/// What ran last, for the problem report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LastRun {
+    pub label: String,
+    pub outcome: &'static str,
+    pub secs: f64,
+}
+
+/// A view computation (the hovered iso line) on its own worker thread. It
+/// changes nothing in the document, so it runs beside [`Compute`]'s one
+/// computation and is simply dropped (and cancelled) when it is no longer
+/// needed.
+pub struct ViewJob<T> {
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<Option<T>>,
+}
+
+impl<T: Send + 'static> ViewJob<T> {
+    /// Start `f` on a worker; with `sync` (tests), run it here and return
+    /// its value.
+    pub fn start(sync: bool, f: impl FnOnce() -> T + Send + 'static) -> Result<T, ViewJob<T>> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let run = move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            newtopo_core::cancel::run(flag, f)
+        })) {
+            Ok(Ok(v)) => Some(v),
+            Ok(Err(_)) => None,
+            Err(_) => {
+                log::warn!("a view computation failed");
+                None
+            }
+        };
+        if sync {
+            return match run() {
+                Some(v) => Ok(v),
+                None => {
+                    let (_, rx) = channel();
+                    Err(ViewJob { cancel, rx })
+                }
+            };
+        }
+        let (tx, rx) = channel();
+        let spawned = std::thread::Builder::new()
+            .name("view-compute".into())
+            .stack_size(32 << 20)
+            .spawn(move || {
+                let _ = tx.send(run());
+            });
+        if let Err(e) = spawned {
+            log::warn!("could not start a worker thread: {e}");
+        }
+        Err(ViewJob { cancel, rx })
+    }
+
+    /// `Some(value)` once it ended (`Some(None)`: it failed or was
+    /// cancelled), `None` while it runs.
+    pub fn poll(&self) -> Option<Option<T>> {
+        match self.rx.try_recv() {
+            Ok(v) => Some(v),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(None),
+        }
+    }
+}
+
+impl<T> Drop for ViewJob<T> {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub struct Compute {
+    running: Option<Running>,
+    /// The hovered iso line being computed.
+    pub iso: Option<ViewJob<Vec<Vec<glam::Vec3>>>>,
+    stopping: Vec<Stopping>,
+    /// Finish every computation inside the call that starts it (tests and
+    /// screenshot runs).
+    pub sync: bool,
+    pub held: Option<Held>,
+    pub last: Option<LastRun>,
+    /// When the last "still working" refusal toast was shown.
+    last_refusal: Option<Instant>,
+    /// Test hook: a started worker waits after its job while this is set
+    /// (a computation that does not end until the test lets it).
+    #[cfg(test)]
+    pub test_hold: Option<Arc<AtomicBool>>,
+}
+
+impl Compute {
+    pub fn new(sync: bool) -> Self {
+        Compute {
+            sync,
+            ..Default::default()
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Screenshots: make the running computation look as if it started
+    /// `by` earlier (the indicator shows after a delay, the warning after
+    /// a long one).
+    pub fn backdate(&mut self, by: Duration) {
+        if let Some(r) = self.running.as_mut()
+            && let Some(t) = r.started.checked_sub(by)
+        {
+            r.started = t;
+        }
+    }
+
+    /// The running computation's name and how long it has run.
+    pub fn running(&self) -> Option<(&str, Duration)> {
+        self.running
+            .as_ref()
+            .map(|r| (r.label.as_str(), r.started.elapsed()))
+    }
+
+    /// One line for the problem report: what is running, or what ran last
+    /// and how it ended.
+    pub fn report_line(&self) -> Option<String> {
+        if let Some((label, t)) = self.running() {
+            return Some(format!(
+                "Running when the report was made: {label}, for {:.1} s",
+                t.as_secs_f64()
+            ));
+        }
+        self.last.as_ref().map(|l| {
+            format!(
+                "Last long computation: {}, {} after {:.1} s",
+                l.label, l.outcome, l.secs
+            )
+        })
+    }
+}
+
+impl AppState {
+    /// Run `job` on a fork of the open scene off the UI thread, then
+    /// `done` on the UI thread with the fork and the job's value (or how
+    /// it ended). Returns false, with a toast, when no scene is open or
+    /// another computation is running.
+    pub fn start_compute<R: Send + 'static>(
+        &mut self,
+        label: impl Into<String>,
+        job: impl FnOnce(&mut Scene) -> R + Send + 'static,
+        done: impl FnOnce(&mut AppState, Outcome<R>) + 'static,
+    ) -> bool {
+        let label = label.into();
+        if self.refuse_if_busy() {
+            return false;
+        }
+        let Some(scene) = self.doc.scene.as_ref() else {
+            self.toast(ToastKind::Info, S::TOAST_NO_SCENE);
+            return false;
+        };
+        let fork = match crate::docstate::guard(|| scene.fork()) {
+            Ok(f) => f,
+            Err(e) => {
+                self.toast(ToastKind::Error, e);
+                return false;
+            }
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        let flag = cancel.clone();
+        #[cfg(test)]
+        let hold = self.compute.test_hold.clone();
+        let context = label.clone();
+        let work = move || {
+            let mut scene = fork;
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                newtopo_core::cancel::run(flag.clone(), || {
+                    let v = job(&mut scene);
+                    #[cfg(test)]
+                    while hold.as_ref().is_some_and(|h| h.load(Ordering::Relaxed)) {
+                        newtopo_core::cancel::check();
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    v
+                })
+            }));
+            let value = match r {
+                Ok(Ok(v)) => Ok(Box::new(v) as Box<dyn Any + Send>),
+                Ok(Err(newtopo_core::cancel::Cancelled)) => Err(WorkerEnd::Cancelled),
+                Err(e) => {
+                    let msg = e
+                        .downcast_ref::<String>()
+                        .cloned()
+                        .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                        .unwrap_or_else(|| "engine error".into());
+                    let mut f = crate::report::crash::take_last()
+                        .unwrap_or_else(|| Failure::from_message(&msg));
+                    f.context = Some(context);
+                    Err(WorkerEnd::Failed(f))
+                }
+            };
+            let _ = tx.send(WorkerResult { scene, value });
+        };
+        let done: Done = Box::new(move |st: &mut AppState, out| {
+            let out = out.map(|(s, v): (Scene, Box<dyn Any + Send>)| {
+                (s, *v.downcast::<R>().expect("the job's own value type"))
+            });
+            done(st, out)
+        });
+        log::info!("computing: {label}");
+        let handle = std::thread::Builder::new()
+            .name("compute".into())
+            // Evaluation recurses (fill, bridging): more than the default.
+            .stack_size(32 << 20)
+            .spawn(work);
+        let handle = match handle {
+            Ok(h) => Some(h),
+            Err(e) => {
+                log::warn!("could not start a worker thread: {e}");
+                self.toast(ToastKind::Error, format!("{label}: {e}"));
+                return false;
+            }
+        };
+        self.compute.running = Some(Running {
+            label,
+            started: Instant::now(),
+            cancel,
+            rx,
+            handle,
+            done,
+            warned_long: false,
+        });
+        if self.compute.sync {
+            self.wait_compute();
+        }
+        true
+    }
+
+    /// Block until the running computation ends and handle its result
+    /// (tests, screenshot runs; [`Compute::sync`]).
+    pub fn wait_compute(&mut self) {
+        let Some(r) = self.compute.running.as_ref() else {
+            return;
+        };
+        match r.rx.recv() {
+            Ok(res) => self.finish_compute(res),
+            Err(_) => self.lost_compute(),
+        }
+    }
+
+    /// Once a frame: finish a computation that ended, keep the window
+    /// drawing while one runs, and log cancelled workers that hang on.
+    pub fn poll_compute(&mut self, ctx: &egui::Context) {
+        self.compute.stopping.retain_mut(|s| {
+            if s.handle.is_finished() {
+                return false;
+            }
+            if !s.logged && s.since.elapsed() > STOP_GRACE {
+                s.logged = true;
+                log::warn!(
+                    "cancelled computation still running in the background: {}",
+                    s.label
+                );
+            }
+            true
+        });
+        let Some(r) = self.compute.running.as_mut() else {
+            return;
+        };
+        match r.rx.try_recv() {
+            Ok(res) => self.finish_compute(res),
+            Err(TryRecvError::Disconnected) => self.lost_compute(),
+            Err(TryRecvError::Empty) => {
+                let t = r.started.elapsed();
+                if t >= LONG_AFTER && !r.warned_long {
+                    r.warned_long = true;
+                    let label = r.label.clone();
+                    log::warn!("{label} is still running after {} s", t.as_secs());
+                }
+                // Redraw for the elapsed time and to pick the result up.
+                ctx.request_repaint_after(if t < SHOW_AFTER {
+                    Duration::from_millis(30)
+                } else {
+                    Duration::from_millis(100)
+                });
+            }
+        }
+    }
+
+    fn finish_compute(&mut self, res: WorkerResult) {
+        let Some(r) = self.compute.running.take() else {
+            return;
+        };
+        if let Some(h) = r.handle {
+            let _ = h.join();
+        }
+        let secs = r.started.elapsed().as_secs_f64();
+        let out = match res.value {
+            Ok(v) => {
+                log::info!("computed: {} ({secs:.2} s)", r.label);
+                self.note_last(&r.label, "finished", secs);
+                Ok((res.scene, v))
+            }
+            Err(WorkerEnd::Cancelled) => {
+                // A cancel that arrived just as the work ended.
+                drop(res.scene);
+                self.note_last(&r.label, "cancelled", secs);
+                Err(Ended::Cancelled)
+            }
+            Err(WorkerEnd::Failed(f)) => {
+                drop(res.scene);
+                log::warn!("{} failed: {}", r.label, f.message);
+                self.note_last(&r.label, "failed", secs);
+                let msg = f.message.clone();
+                crate::report::crash::queue(f);
+                self.toast(ToastKind::Error, format!("{}: {msg}", r.label));
+                Err(Ended::Failed)
+            }
+        };
+        (r.done)(self, out);
+        self.run_held();
+    }
+
+    /// The worker ended without a result (it can't, short of an abort).
+    fn lost_compute(&mut self) {
+        if let Some(r) = self.compute.running.take() {
+            log::warn!("{} ended without a result", r.label);
+            self.toast(
+                ToastKind::Error,
+                format!("{}: {}", r.label, S::COMPUTE_LOST),
+            );
+            (r.done)(self, Err(Ended::Failed));
+        }
+        self.run_held();
+    }
+
+    fn note_last(&mut self, label: &str, outcome: &'static str, secs: f64) {
+        // Only what the user could have seen running is worth a report line.
+        if secs >= SHOW_AFTER.as_secs_f64() || outcome != "finished" {
+            self.compute.last = Some(LastRun {
+                label: label.to_string(),
+                outcome,
+                secs,
+            });
+        }
+    }
+
+    /// Cancel the running computation (Cancel button, Esc). The document
+    /// stays exactly as it was before it started. True if one was running.
+    pub fn cancel_compute(&mut self) -> bool {
+        let Some(r) = self.compute.running.take() else {
+            return false;
+        };
+        r.cancel.store(true, Ordering::Relaxed);
+        let secs = r.started.elapsed().as_secs_f64();
+        log::info!("cancelled: {} after {secs:.1} s", r.label);
+        self.session.event("cancel_computation");
+        self.note_last(&r.label, "cancelled", secs);
+        if let Some(handle) = r.handle {
+            self.compute.stopping.push(Stopping {
+                label: r.label.clone(),
+                since: Instant::now(),
+                handle,
+                logged: false,
+            });
+        }
+        // Held input belonged to what was cancelled.
+        self.compute.held = None;
+        self.toast(
+            ToastKind::Info,
+            format!("{} {}", r.label, S::COMPUTE_CANCELLED),
+        );
+        (r.done)(self, Err(Ended::Cancelled));
+        true
+    }
+
+    /// Refuse input that would change the document while a computation
+    /// runs: a toast says so (not more than one every 1.5 s). True when
+    /// refused.
+    pub fn refuse_if_busy(&mut self) -> bool {
+        let Some((label, _)) = self.compute.running() else {
+            return false;
+        };
+        let msg = format!("{} {label}. {}", S::COMPUTE_BUSY, S::COMPUTE_BUSY_HINT);
+        let quiet = self
+            .compute
+            .last_refusal
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        if !quiet {
+            self.compute.last_refusal = Some(Instant::now());
+            self.toast(ToastKind::Info, msg);
+        }
+        true
+    }
+
+    /// Run input held while the last computation ran.
+    fn run_held(&mut self) {
+        if self.compute.busy() {
+            return;
+        }
+        match self.compute.held.take() {
+            Some(Held::Segment(coalesce)) => self.apply_segment(coalesce),
+            Some(Held::MeshParams) => self.mesh_params_changed(),
+            None => {}
+        }
+    }
+
+    /// Hold input for when the running computation ends. True if one is
+    /// running (the input is then held, not run).
+    pub fn hold_if_busy(&mut self, h: Held) -> bool {
+        if !self.compute.busy() {
+            return false;
+        }
+        self.compute.held = Some(h);
+        true
+    }
+
+    /// The working indicator over the viewport: what runs, for how long,
+    /// and Cancel. Shown once the computation has run [`SHOW_AFTER`].
+    pub fn compute_bar(&mut self, ctx: &egui::Context) {
+        let Some((label, t)) = self.compute.running() else {
+            return;
+        };
+        if t < SHOW_AFTER {
+            return;
+        }
+        let label = label.to_string();
+        let long = t >= LONG_AFTER;
+        let held = self.compute.held.is_some();
+        let pal = self.pal;
+        let rect = if self.view.shown {
+            self.view.rect
+        } else {
+            ctx.content_rect()
+        };
+        let bottom = self
+            .view
+            .chip_rect
+            .filter(|_| self.view.shown)
+            .map(|c| c.top() - 10.0)
+            .unwrap_or(rect.bottom() - 16.0)
+            .min(if self.in_mesh_mode() {
+                rect.bottom() - 56.0
+            } else {
+                f32::INFINITY
+            });
+        let mut cancel = false;
+        let mut report = false;
+        egui::Area::new(egui::Id::new("compute-bar"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(egui::pos2(rect.center().x, bottom))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(pal.panel_raised)
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if long { pal.warn } else { pal.accent }.gamma_multiply(0.6),
+                    ))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if pal.dark { 110 } else { 40 }),
+                    })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(14.0).color(pal.accent));
+                            ui.label(
+                                RichText::new(format!("{} {label}…", S::COMPUTE_WORKING))
+                                    .font(crate::theme::medium(13.5))
+                                    .color(pal.text),
+                            );
+                            ui.label(
+                                RichText::new(format!("{:.1} s", t.as_secs_f64()))
+                                    .small()
+                                    .monospace()
+                                    .color(pal.text_dim),
+                            );
+                            if held {
+                                ui.label(
+                                    RichText::new(S::COMPUTE_HELD).small().color(pal.text_dim),
+                                );
+                            }
+                            ui.add_space(10.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(S::COMPUTE_CANCEL)
+                                        .min_size(egui::vec2(72.0, 26.0)),
+                                )
+                                .on_hover_text(S::COMPUTE_CANCEL_HINT)
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                        });
+                        if long {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(S::COMPUTE_LONG).small().color(pal.warn));
+                                if ui.small_button(S::COMPUTE_REPORT).clicked() {
+                                    report = true;
+                                }
+                            });
+                        }
+                    });
+            });
+        if cancel {
+            self.cancel_compute();
+        }
+        if report {
+            self.open_report(None, crate::report::ui::Origin::Manual);
+        }
+    }
+}

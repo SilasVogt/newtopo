@@ -186,15 +186,19 @@ impl AppState {
             return;
         }
         let n = self.layer_rows().len() + 1;
-        if let Some(o) = self.apply(Op::CreateLayer {
-            name: format!("Layer {n}"),
-        }) && let Some(id) = o.created
-        {
-            // Start renaming the new layer right away.
-            self.ui.outliner.renaming =
-                Some((RenameTarget::Layer(LayerId(id)), format!("Layer {n}")));
-            self.ui.outliner.focus_rename = true;
-        }
+        self.apply_then(
+            Op::CreateLayer {
+                name: format!("Layer {n}"),
+            },
+            move |st, o| {
+                if let Some(id) = o.created {
+                    // Start renaming the new layer right away.
+                    st.ui.outliner.renaming =
+                        Some((RenameTarget::Layer(LayerId(id)), format!("Layer {n}")));
+                    st.ui.outliner.focus_rename = true;
+                }
+            },
+        );
     }
 
     fn delete_layer(&mut self, id: LayerId) {

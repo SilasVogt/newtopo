@@ -47,6 +47,7 @@ fn contents(model: bool) -> Contents {
         mesh_edits: s.mesh_edit_count(),
         system: format!("OS: TestOS\nCPU: {SYSTEM_MARK}\n"),
         system_summary: "TestOS · TestGPU · 16 GB".into(),
+        activity: None,
         model: if model {
             vec![ModelFile {
                 name: "model/tube.step".into(),

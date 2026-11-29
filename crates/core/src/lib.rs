@@ -1,6 +1,7 @@
 //! newtopo core: no UI, no GPU; everything unit-testable (SPEC §3.3).
 
 pub mod bridge;
+pub mod cancel;
 pub mod doc;
 pub mod eval;
 pub mod export;

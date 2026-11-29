@@ -478,6 +478,7 @@ pub fn bridge_region(
     while let Some(r) = queue.pop() {
         produced.push(r);
         loop {
+            crate::cancel::check();
             iters += 1;
             let t0 = std::time::Instant::now();
             guard += 1;

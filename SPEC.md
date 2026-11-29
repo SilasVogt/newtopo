@@ -527,6 +527,8 @@ of a 2,000-face body (auto-fill on).
   scene provisionally. Commit turns everything applied since the preview
   opened into one undo step; cancel restores the document and the undo and
   redo history exactly. Undo while previewing cancels; redo is off.
+- A computation that is cancelled (§5.12) changes nothing: no undo step,
+  no preview, the document and its history exactly as before.
 
 ---
 
@@ -640,7 +642,9 @@ tool, then exit isolate.
 - Every tool shows a one-line hint in the status bar.
 - Refusals are toasts with a reason. Nothing fails silently. Engine
   errors also offer a problem report (§5.11).
-- Long work (import, export, bridge sends) shows progress with cancel.
+- Long work (import, export, bridge sends) shows progress with cancel;
+  long computations (applying ops, undo, mesh tools) show that they work,
+  with cancel (§5.12).
 - The top bar has Undo and Redo buttons (disabled when there's nothing to
   undo or redo), next to the menus.
 
@@ -681,7 +685,9 @@ feature.
   oversized file that cannot be rotated at start is left alone and not
   written this session. It
   records app start (version, commit, platform, graphics adapter), imports,
-  every applied, refused or failed op (name and outcome, no geometry),
+  every applied, refused, failed or cancelled op (name and outcome, no
+  geometry), long computations (start, end, cancel, still running after
+  the long limit of §5.12),
   every mesh-mode edit (tool and outcome) and Discard mesh edits, undo/redo, preview apply/discard, open, save, autosave, export and
   import jobs, warnings and errors. Lines about files name the file only,
   never its folder; toasts are not logged as such (warning and error
@@ -723,7 +729,10 @@ feature.
   prompt*. The right column follows the toggles live.
 - **Report contents** (one `newtopo-report-<date>.zip`):
   - always: `error.txt` (message, what the user was doing, location,
-    thread, time, version, commit, backtrace) and `log.txt` (the end of the
+    thread, time, version, commit, backtrace; and the computation running
+    when the report was made with how long it had run, or else the last
+    long one and how it ended: finished, cancelled or failed, §5.12) and
+    `log.txt` (the end of the
     log file, at most 256 KiB, earlier sessions included; when the file
     may lack lines of this session, because it could not be opened,
     rotated or written, the lines kept in memory follow after a marker
@@ -733,8 +742,9 @@ feature.
     (`version`, `input`, `ops`, §10) for the scene open when the report is
     made, which `newtopo-cli run` replays (`input` is the first CAD file
     imported into that scene, or the scene file opened; `ops` every op
-    applied to it or failed, including ones later undone or discarded with
-    a preview), plus a `session` timeline of the whole session (earlier
+    applied to it, failed or cancelled (§5.12; replaying a cancelled op
+    repeats its long computation), including ones later undone or
+    discarded with a preview), plus a `session` timeline of the whole session (earlier
     scenes before *File > New* or *Open*, refused ops, undo/redo, preview
     apply/discard and imports, file names only). Mesh-mode edits (§9.5)
     are not ops: each is a `mesh_edit` step (tool and outcome, logged
@@ -779,6 +789,53 @@ feature.
   inlines the error (first 60 lines), `steps.json` when included and at
   most 6 KiB, the PC details when included, and the comment; nothing that
   is switched off.
+
+### 5.12 Long computations
+A computation never makes the window unresponsive, and the user can stop
+it.
+
+- **What runs in the background**: applying ops (every tool, edge edit,
+  rule change, toggle and paste, the validation gate's evaluation
+  included, §11), undo, redo and discarding a preview (the document they
+  go back to is evaluated there), the mesh tools with values (§9.5.14:
+  Relax, Space, Merge by Distance, Loop Cleanup, Resample, Decimate), and
+  the line the Iso tool previews under the pointer (a through walk can
+  cross many faces). Each runs on a copy of the scene that shares its
+  data; the window keeps drawing the scene as it was until the result is
+  there. One computation (the Iso preview aside) runs at a time.
+- **Indicator**: once a computation has run 300 ms, a bar over the
+  viewport (where the preview bar sits) says what runs ("Working on
+  Connect…"), for how long, with **Cancel**; Esc cancels too (after the
+  command palette, dialogs and preferences, which it closes first). There is no progress fraction: the engine has no
+  honest one to give. After 30 s the bar adds that this takes much longer
+  than usual and may not finish, with *Report a problem…*. Nothing is
+  ever stopped without the user's Cancel.
+- **Cancel** stops the work at its next check (the engine checks in its
+  per-face and per-region loops, the fill, the bridging, the through-iso
+  walk and the mesh tools' main loops) and throws its copy away at once:
+  the document, the undo and redo history, an open preview and the
+  selection are exactly as before, nothing of it is kept and no cache is
+  touched. A toast says "… cancelled. Nothing was changed." A computation
+  that does not reach a check finishes in the background and its result
+  is dropped.
+- **While it runs**, input that would change the document is refused with
+  a toast ("Still working on Connect. Wait for it, or cancel it (Esc)."):
+  other ops, undo and redo, Apply and Discard, save, open, new, autosave
+  recovery, switching between CAD and mesh mode, mesh edits. A spread
+  tool's count changed by the wheel or the panel, and a mesh tool's value
+  changed in the panel, are held instead: the newest value runs once the
+  computation ends (the bar says so). A finished import waits too. Views,
+  navigation, selection, panels, menus, export, autosave and *Help >
+  Report a problem…* keep working.
+- An engine failure (panic) in a computation keeps the document as it was
+  and is reported like any caught engine panic (§5.11).
+- The problem report names the computation that was running when it was
+  made, or the last long one and how it ended, and cancelled ops are in
+  its steps (§5.11).
+- Opening a scene, importing (the new objects' first evaluation), Discard
+  mesh edits, the direct mesh tools (slides, Target Merge, Merge at
+  Center), the compare view's "before" half and Check output mesh still
+  compute on the UI thread.
 
 ---
 
@@ -882,7 +939,8 @@ Evenly spaced cuts across part of a body, like a stack of planes.
 ### 6.5 Iso
 Places one exact iso line where you click.
 
-- Hover over a face: preview the iso line (u or v constant) through the cursor.
+- Hover over a face: preview the iso line (u or v constant) through the cursor
+  (computed in the background; it shows when ready, §5.12).
   `Tab` switches direction. Snapping (toggle `N`): within 10 px of an
   existing vertex, or of the midpoint of an edge, that lies on the hovered
   face, the line runs exactly through it (a marker shows the point). This
@@ -1776,8 +1834,8 @@ its quads concave is refused.
   "Destructive editing · off the CAD surface".
 - **Preview for tools with values**: Relax, Space, Merge by Distance, Loop
   Cleanup, Resample and Decimate run on the selection as soon as they are
-  picked and show the result as a preview (§5.10), with the same bar as CAD
-  editing: "Preview", the tool and what it did, **Compare**, **Discard**,
+  picked and show the result as a preview (§5.10; computed in the
+  background, with Cancel, §5.12), with the same bar as CAD editing: "Preview", the tool and what it did, **Compare**, **Discard**,
   **Apply**. Changing a value in the tool panel updates the preview.
   **Apply** (button or Enter) keeps it as one undo step; after that the
   values no longer change it. A run that changes nothing opens no preview

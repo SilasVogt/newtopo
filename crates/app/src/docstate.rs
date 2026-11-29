@@ -6,7 +6,7 @@
 //! toast instead of taking the app down. Remove the guard once the engine
 //! is complete.
 
-use newtopo_core::ops::{Op, OpOutcome, Refusal};
+use newtopo_core::ops::Refusal;
 use newtopo_core::scene::Scene;
 use newtopo_kernel::CadKernel;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -102,6 +102,29 @@ impl DocState {
         }
     }
 
+    /// Take a fork that a computation changed ([`crate::compute`]) as the
+    /// open scene. `changed`: the document changed (view caches rebuild).
+    /// A preview the fork opened starts from the document as it is now;
+    /// one it closed by discarding leaves the document as saved as it was
+    /// when that preview began.
+    pub fn adopt(&mut self, scene: Scene, changed: bool) {
+        let was_preview = self.in_preview();
+        let now_preview = guard(|| scene.in_preview()).unwrap_or(false);
+        if !was_preview && now_preview {
+            self.preview_clean = !self.is_dirty();
+        }
+        self.scene = Some(scene);
+        if changed {
+            self.bump();
+        }
+    }
+
+    /// After a computation that discarded the open preview: the document
+    /// is back to what it was when the preview began.
+    pub fn preview_discarded(&mut self) {
+        self.restore_clean();
+    }
+
     /// Replace the scene (new, opened or first import).
     pub fn set_scene(&mut self, scene: Scene, path: Option<PathBuf>) {
         self.scene = Some(scene);
@@ -132,76 +155,9 @@ impl DocState {
         Ok(self.scene.as_mut().expect("scene"))
     }
 
-    /// Apply one op as one undo step.
-    pub fn apply(&mut self, op: Op) -> Result<OpOutcome, ApplyError> {
-        let Some(scene) = self.scene.as_mut() else {
-            return Err(ApplyError::NoScene);
-        };
-        match guard(|| scene.apply(op)) {
-            Ok(Ok(o)) => {
-                self.bump();
-                Ok(o)
-            }
-            Ok(Err(r)) => Err(ApplyError::Refused(r)),
-            Err(e) => {
-                // The scene may be half-modified: mark it changed and stop
-                // calling into the engine until a new scene is loaded.
-                self.bump();
-                Err(ApplyError::Engine(e))
-            }
-        }
-    }
-
-    /// Apply as part of the current gesture (one undo step for the whole
-    /// gesture, SPEC §4.7); call [`DocState::end_gesture`] when it ends.
-    pub fn apply_coalesced(&mut self, op: Op) -> Result<OpOutcome, ApplyError> {
-        let Some(scene) = self.scene.as_mut() else {
-            return Err(ApplyError::NoScene);
-        };
-        match guard(|| scene.apply_coalesced(op)) {
-            Ok(Ok(o)) => {
-                self.bump();
-                Ok(o)
-            }
-            Ok(Err(r)) => Err(ApplyError::Refused(r)),
-            Err(e) => {
-                self.bump();
-                Err(ApplyError::Engine(e))
-            }
-        }
-    }
-
     pub fn end_gesture(&mut self) {
         if let Some(scene) = self.scene.as_mut() {
             let _ = guard(|| scene.end_coalesce());
-        }
-    }
-
-    /// Several ops as one undo step, all or nothing. With `coalesced`, the
-    /// step joins the open gesture.
-    pub fn apply_all(
-        &mut self,
-        ops: Vec<Op>,
-        coalesced: bool,
-    ) -> Result<Vec<OpOutcome>, ApplyError> {
-        let Some(scene) = self.scene.as_mut() else {
-            return Err(ApplyError::NoScene);
-        };
-        match guard(|| {
-            if coalesced {
-                scene.begin_coalesce();
-            }
-            scene.apply_all(ops)
-        }) {
-            Ok(Ok(o)) => {
-                self.bump();
-                Ok(o)
-            }
-            Ok(Err(r)) => Err(ApplyError::Refused(r)),
-            Err(e) => {
-                self.bump();
-                Err(ApplyError::Engine(e))
-            }
         }
     }
 
@@ -301,18 +257,6 @@ impl DocState {
         }
     }
 
-    /// Throw the previewed changes away.
-    pub fn cancel_preview(&mut self) {
-        if let Some(s) = self.scene.as_mut() {
-            if !guard(|| s.in_preview()).unwrap_or(false) {
-                return;
-            }
-            let _ = guard(|| s.cancel_preview());
-            self.bump();
-            self.restore_clean();
-        }
-    }
-
     pub fn can_undo(&self) -> bool {
         self.scene
             .as_ref()
@@ -323,33 +267,6 @@ impl DocState {
         self.scene
             .as_ref()
             .is_some_and(|s| guard(|| s.can_redo()).unwrap_or(false))
-    }
-
-    pub fn undo(&mut self) -> Result<bool, String> {
-        let Some(scene) = self.scene.as_mut() else {
-            return Ok(false);
-        };
-        // Undo with a preview open discards the preview.
-        let discards = guard(|| scene.in_preview()).unwrap_or(false);
-        let r = guard(|| scene.undo())?;
-        if r {
-            self.bump();
-            if discards {
-                self.restore_clean();
-            }
-        }
-        Ok(r)
-    }
-
-    pub fn redo(&mut self) -> Result<bool, String> {
-        let Some(scene) = self.scene.as_mut() else {
-            return Ok(false);
-        };
-        let r = guard(|| scene.redo())?;
-        if r {
-            self.bump();
-        }
-        Ok(r)
     }
 
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
@@ -408,8 +325,8 @@ mod tests {
     fn no_scene_degrades() {
         let mut d = DocState::default();
         assert!(!d.is_dirty());
-        assert_eq!(d.apply(Op::PurgeDormant), Err(ApplyError::NoScene));
-        assert_eq!(d.undo(), Ok(false));
+        assert!(!d.can_undo());
+        assert!(!d.in_preview());
         assert_eq!(d.title(), crate::strings::UNTITLED);
         assert!(d.ensure_scene().is_ok(), "default kernel available");
     }

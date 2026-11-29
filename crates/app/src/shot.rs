@@ -431,12 +431,17 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             frames(6),
         ),
     ];
-    let scenarios = scenarios.into_iter().chain(mesh_scenarios());
+    let scenarios = scenarios
+        .into_iter()
+        .chain(mesh_scenarios())
+        .chain(compute_scenarios());
     for (name, setup, fr) in scenarios {
         let ctx = egui::Context::default();
         let mut app = App::new(&ctx, Paths::default(), true, true);
         setup(&mut app);
         s.shoot(&ctx, &mut app, fr, &dir.join(name))?;
+        // A computation staged for the shot ends with it.
+        app.st.cancel_compute();
         if std::env::var("NEWTOPO_SHOT_DEBUG").is_ok() && app.st.has_content() {
             let cam = app.st.view.camera;
             eprintln!(
@@ -598,6 +603,77 @@ fn mesh_scenarios() -> Vec<(&'static str, Setup, Vec<Vec<Event>>)> {
                 a.st.mm.tool = crate::meshmode::MeshTool::LoopCleanup;
             }),
             frames(8),
+        ),
+    ]
+}
+
+// ---------------------------------------------------------------- long computations
+
+/// Connect on the tube's side, computing in the background: a staged
+/// computation that runs the op and then waits until it is cancelled (a
+/// stand-in for one that takes long), shown `ran` after it started.
+fn computing(a: &mut App, ran: std::time::Duration) {
+    use newtopo_core::Op;
+    use newtopo_core::ops::PatchSel;
+    let (s, b) = mesh_scene();
+    a.st.doc.set_scene(s, None);
+    a.st.view.camera.pitch = 0.35;
+    a.st.activate_tool(Tool::Connect);
+    a.st.sel.faces.insert((b, FaceId(0)));
+    a.st.compute.sync = false;
+    let op = Op::Connect {
+        patches: PatchSel {
+            body: Some(b),
+            faces: vec![0],
+            ..Default::default()
+        },
+        a: 8,
+        b: 2,
+        start_on_seam: false,
+    };
+    a.st.start_compute(
+        "Connect",
+        move |s: &mut newtopo_core::Scene| {
+            let _ = s.apply(op);
+            for _ in 0..12_000 {
+                newtopo_core::cancel::check();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        },
+        |_, _| {},
+    );
+    a.st.compute.backdate(ran);
+}
+
+/// The working indicator with Cancel, the same after a long time, and the
+/// toast after a cancel.
+fn compute_scenarios() -> Vec<(&'static str, Setup, Vec<Vec<Event>>)> {
+    vec![
+        (
+            "36-working.png",
+            Box::new(|a: &mut App| computing(a, std::time::Duration::from_millis(2400))),
+            frames(6),
+        ),
+        (
+            "37-working-long.png",
+            Box::new(|a: &mut App| computing(a, std::time::Duration::from_secs(47))),
+            frames(6),
+        ),
+        (
+            "38-cancelled.png",
+            Box::new(|a: &mut App| computing(a, std::time::Duration::from_millis(2400))),
+            {
+                // Esc on the third frame cancels it.
+                let mut f = frames(6);
+                f[2].push(Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: Some(egui::Key::Escape),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                f
+            },
         ),
     ]
 }

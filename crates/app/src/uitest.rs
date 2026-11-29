@@ -2584,3 +2584,291 @@ fn folder_names_never_reach_the_report() {
     let steps = &texts.iter().find(|(n, _)| n == "steps.json").unwrap().1;
     assert!(steps.contains("…/part.step"), "{steps}");
 }
+
+// ------------------------------------------------------------ long computations (SPEC §5.12)
+
+/// A Grid on one face of the mesh harness's box.
+fn grid_op(face: u32, n: u32) -> newtopo_core::Op {
+    newtopo_core::Op::Grid {
+        patches: newtopo_core::ops::PatchSel {
+            faces: vec![face],
+            ..Default::default()
+        },
+        u: n,
+        v: n,
+        start_on_seam: false,
+        spacing: newtopo_core::doc::Spacing::ArcLength,
+    }
+}
+
+/// Computations run in the background from here on, and the next one
+/// does not end until the returned flag is cleared.
+fn hold_next_compute(h: &mut Harness) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    h.app.st.compute.sync = false;
+    h.app.st.compute.test_hold = Some(hold.clone());
+    hold
+}
+
+fn release(hold: &std::sync::atomic::AtomicBool) {
+    hold.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Frames until the running computation was taken (at most 10 s).
+fn frames_until_done(h: &mut Harness) {
+    let t0 = std::time::Instant::now();
+    while h.app.st.compute.busy() {
+        assert!(t0.elapsed().as_secs() < 10, "the computation ends");
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+fn toast_has(h: &Harness, text: &str) -> bool {
+    h.app.st.toasts.items.iter().any(|t| t.text.contains(text))
+}
+
+/// The UI keeps producing frames while an op computes (here: one that
+/// does not end until the test lets it), shows that it is working, and
+/// refuses input that would change the document.
+#[test]
+fn the_ui_keeps_drawing_while_an_op_computes() {
+    let (mut h, _) = mesh_harness(false);
+    let hold = hold_next_compute(&mut h);
+    let rev = h.app.st.doc.revision;
+    assert!(h.app.st.apply(grid_op(0, 7)).is_none(), "still computing");
+    assert!(h.app.st.compute.busy());
+    let t0 = std::time::Instant::now();
+    let mut n = 0;
+    while t0.elapsed() < crate::compute::SHOW_AFTER + std::time::Duration::from_millis(50) {
+        h.frames(1);
+        n += 1;
+    }
+    assert!(n >= 5, "frames go on: {n}");
+    assert!(h.app.st.compute.busy(), "still running");
+    let (label, _) = h.app.st.compute.running().unwrap();
+    assert_eq!(label, "Surface Grid");
+    // The working indicator is up, with Cancel.
+    assert!(
+        h.ctx
+            .memory(|m| m.area_rect(egui::Id::new("compute-bar")).is_some()),
+        "the working indicator is drawn"
+    );
+    // Input that would change the document is refused with a reason.
+    h.app.st.undo();
+    assert!(toast_has(&h, crate::strings::COMPUTE_BUSY));
+    assert!(h.app.st.apply(grid_op(1, 3)).is_none());
+    assert_eq!(h.app.st.doc.revision, rev, "nothing changed meanwhile");
+    // Let it end: the result is taken.
+    release(&hold);
+    frames_until_done(&mut h);
+    assert!(h.app.st.doc.revision > rev, "the op was applied");
+    assert!(h.app.st.doc.in_preview(), "as a preview, as always");
+}
+
+/// Cancel (Esc) leaves the document exactly as it was: same snapshot, no
+/// undo step, no preview, and the scene keeps working.
+#[test]
+fn a_cancelled_op_leaves_the_document_unchanged() {
+    let (mut h, b) = mesh_harness(false);
+    let before = h.app.st.doc.scene.as_ref().unwrap().doc_arc();
+    let polys = h
+        .app
+        .st
+        .doc
+        .scene
+        .as_mut()
+        .unwrap()
+        .output_of(b)
+        .unwrap()
+        .polygons
+        .len();
+    let rev = h.app.st.doc.revision;
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 9));
+    h.frames(3);
+    assert!(h.app.st.compute.busy());
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.app.st.compute.busy(), "Esc cancelled it");
+    assert!(toast_has(&h, crate::strings::COMPUTE_CANCELLED));
+    let s = h.app.st.doc.scene.as_mut().unwrap();
+    assert!(
+        std::sync::Arc::ptr_eq(&s.doc_arc(), &before),
+        "same document"
+    );
+    assert!(!s.in_preview(), "no preview");
+    assert!(s.is_evaluated(), "caches as they were");
+    assert_eq!(s.output_of(b).unwrap().polygons.len(), polys);
+    assert_eq!(h.app.st.doc.revision, rev);
+    assert!(!h.app.st.doc.is_dirty() || rev == h.app.st.doc.revision);
+    // The worker stops at its next check; nothing of it arrives.
+    release(&hold);
+    h.frames(5);
+    assert!(std::sync::Arc::ptr_eq(
+        &h.app.st.doc.scene.as_ref().unwrap().doc_arc(),
+        &before
+    ));
+    // The scene works on: the same op, not held this time, applies.
+    h.app.st.compute.test_hold = None;
+    h.app.st.apply(grid_op(0, 3));
+    frames_until_done(&mut h);
+    assert!(h.app.st.doc.in_preview());
+    // The report's steps name the cancelled op.
+    let steps = h.app.st.session.steps_json();
+    assert!(steps.contains("\"cancelled\""), "{steps}");
+}
+
+/// Undo runs in the background too, and a cancelled undo undoes nothing.
+#[test]
+fn a_cancelled_undo_keeps_the_document() {
+    let (mut h, _) = mesh_harness(false);
+    let before = h.app.st.doc.scene.as_ref().unwrap().doc_arc();
+    let hold = hold_next_compute(&mut h);
+    h.app.st.undo();
+    assert!(h.app.st.compute.busy());
+    assert!(h.app.st.cancel_compute());
+    release(&hold);
+    assert!(std::sync::Arc::ptr_eq(
+        &h.app.st.doc.scene.as_ref().unwrap().doc_arc(),
+        &before
+    ));
+    h.app.st.compute.test_hold = None;
+    h.app.st.undo();
+    frames_until_done(&mut h);
+    assert!(!std::sync::Arc::ptr_eq(
+        &h.app.st.doc.scene.as_ref().unwrap().doc_arc(),
+        &before
+    ));
+}
+
+/// The wheel changes a spread tool's count while the last count still
+/// computes: the newest count is held and applied when it ends.
+#[test]
+fn counts_changed_while_computing_are_held_and_applied() {
+    let (mut h, b) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Grid);
+    h.app.st.sel.faces.insert((b, FaceId(0)));
+    h.app.st.tool.seg.u = 2;
+    h.app.st.tool.seg.v = 2;
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply_segment(true);
+    assert!(h.app.st.compute.busy());
+    h.app.st.tool.seg.u = 5;
+    h.app.st.apply_segment(true);
+    assert_eq!(
+        h.app.st.compute.held,
+        Some(crate::compute::Held::Segment(true))
+    );
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+    assert!(h.app.st.compute.held.is_none(), "the held count ran");
+    let s = h.app.st.doc.scene.as_ref().unwrap();
+    let u = s.doc().rules.iter().find_map(|r| match &r.rule {
+        newtopo_core::doc::Rule::Grid { count_u, patch, .. } if patch.face == FaceId(0) => {
+            Some(*count_u)
+        }
+        _ => None,
+    });
+    assert_eq!(u, Some(5), "the newest count is in the document");
+}
+
+/// Help > Report a problem works while a computation runs, and the report
+/// says what is running; after a cancel it says what was cancelled.
+#[test]
+fn the_report_names_the_running_computation() {
+    let (mut h, _) = mesh_harness(false);
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 6));
+    h.frames(2);
+    h.app.st.run(Cmd::ReportProblem);
+    h.frames(2);
+    let d = h
+        .app
+        .st
+        .ui
+        .report
+        .as_ref()
+        .expect("the report dialog opens");
+    let e = crate::report::error_file(&d.contents);
+    assert!(
+        e.contains("Running when the report was made: Surface Grid"),
+        "{e}"
+    );
+    h.app.st.ui.report = None;
+    h.app.st.cancel_compute();
+    release(&hold);
+    h.app.st.run(Cmd::ReportProblem);
+    let d = h.app.st.ui.report.as_ref().unwrap();
+    let e = crate::report::error_file(&d.contents);
+    assert!(e.contains("Surface Grid, cancelled after"), "{e}");
+}
+
+/// A mesh tool with values (Relax) computes in the background; a cancel
+/// leaves the mesh and the selection as they were, with no preview.
+#[test]
+fn a_cancelled_mesh_tool_changes_nothing() {
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    let sel = h.app.st.sel.clone();
+    let before = mesh_of(&h, b);
+    let hold = hold_next_compute(&mut h);
+    h.app.st.mm.params.relax_iterations = 4;
+    h.app.st.run(Cmd::MeshRelax);
+    assert!(h.app.st.compute.busy());
+    h.frames(2);
+    // A value change meanwhile waits for it.
+    h.app.st.mm.params.relax_iterations = 6;
+    h.app.st.mesh_params_changed();
+    assert_eq!(
+        h.app.st.compute.held,
+        Some(crate::compute::Held::MeshParams)
+    );
+    h.key(Key::Escape, Modifiers::NONE);
+    release(&hold);
+    assert!(!h.app.st.compute.busy());
+    assert!(h.app.st.compute.held.is_none(), "held values go with it");
+    assert_eq!(mesh_of(&h, b), before);
+    assert!(!h.app.st.doc.in_preview());
+    assert_eq!(h.app.st.sel, sel);
+    // Run again, to the end: the preview opens as usual.
+    h.app.st.compute.test_hold = None;
+    h.app.st.run(Cmd::MeshRelax);
+    frames_until_done(&mut h);
+    assert!(h.app.st.doc.in_preview());
+    assert_ne!(mesh_of(&h, b), before);
+}
+
+/// An engine failure in a background computation: the document stays as
+/// it was, the error is toasted and the report dialog offers itself.
+#[test]
+fn a_failed_background_computation_keeps_the_document() {
+    let (mut h, _) = mesh_harness(false);
+    let before = h.app.st.doc.scene.as_ref().unwrap().doc_arc();
+    h.app.st.compute.sync = false;
+    let ended = std::rc::Rc::new(std::cell::Cell::new(false));
+    let e2 = ended.clone();
+    h.app.st.start_compute(
+        "Surface Grid",
+        |s: &mut newtopo_core::Scene| {
+            let _ = s.apply(grid_op(0, 5));
+            panic!("test: the engine failed");
+        },
+        move |_, out: crate::compute::Outcome<()>| {
+            e2.set(matches!(out, Err(crate::compute::Ended::Failed)));
+        },
+    );
+    frames_until_done(&mut h);
+    h.frames(2);
+    assert!(ended.get(), "the done handler heard of the failure");
+    assert!(std::sync::Arc::ptr_eq(
+        &h.app.st.doc.scene.as_ref().unwrap().doc_arc(),
+        &before
+    ));
+    assert!(toast_has(&h, "test: the engine failed"));
+    let d = h.app.st.ui.report.as_ref().expect("the report is offered");
+    let f = d.contents.failure.as_ref().unwrap();
+    assert_eq!(f.context.as_deref(), Some("Surface Grid"));
+    assert_eq!(f.thread, "compute");
+}

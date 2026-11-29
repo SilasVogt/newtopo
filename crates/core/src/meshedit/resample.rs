@@ -101,6 +101,7 @@ pub fn resample(
     let mut done = 0;
     w.log_changes = true;
     for (chain, closed) in &all {
+        crate::cancel::check();
         // `check_around` looks at what this run changes. A run that fails
         // is undone from the undo record: a copy of the whole working mesh
         // per run made long selections (Ctrl+A) quadratic.

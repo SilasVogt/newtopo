@@ -382,7 +382,7 @@ impl AppState {
     }
 
     pub fn poll_jobs(&mut self, ctx: &egui::Context) {
-        if self.jobs.held_import.is_some() && !self.doc.in_preview() {
+        if self.jobs.held_import.is_some() && !self.doc.in_preview() && !self.compute.busy() {
             let (path, file, choices) = self.jobs.held_import.take().expect("held");
             self.finish_import(&path, file, choices);
         }
@@ -517,6 +517,13 @@ impl AppState {
         if self.doc.in_preview() {
             self.jobs.held_import = Some((path.to_path_buf(), file, choices));
             self.toast(ToastKind::Info, S::IMPORT_WAITS_FOR_PREVIEW);
+            return;
+        }
+        if self.compute.busy() {
+            // Added to the scene the computation started from, the
+            // computation's result would drop it again.
+            self.jobs.held_import = Some((path.to_path_buf(), file, choices));
+            self.toast(ToastKind::Info, S::IMPORT_WAITS_FOR_COMPUTE);
             return;
         }
         let mut report = ImportReport {
@@ -697,6 +704,9 @@ impl AppState {
                 None => return,
             },
         };
+        if self.refuse_if_busy() {
+            return;
+        }
         let _action = crate::report::crash::action("Open");
         crate::report::scrub::know_file(&path);
         match self.doc.open(&path) {
@@ -734,6 +744,9 @@ impl AppState {
     pub fn save(&mut self, save_as: bool) {
         if !self.doc.has_scene() {
             self.toast(ToastKind::Info, S::TOAST_NO_SCENE);
+            return;
+        }
+        if self.refuse_if_busy() {
             return;
         }
         if self.blocked_by_preview() {
@@ -787,6 +800,8 @@ impl AppState {
         if self.screenshot_mode || self.prefs.autosave_minutes == 0 {
             return;
         }
+        // A running computation doesn't stop it: the autosave holds the
+        // document as it was before it, which is what Cancel keeps.
         // Wake up for the deadline even when the user is idle.
         if let Some(wait) = autosave_wait(
             self.doc.is_dirty(),
@@ -828,6 +843,9 @@ impl AppState {
     }
 
     fn recover(&mut self, autosave: &Path) {
+        if self.refuse_if_busy() {
+            return;
+        }
         let original = autosave
             .to_str()
             .and_then(|s| s.strip_suffix(".autosave"))

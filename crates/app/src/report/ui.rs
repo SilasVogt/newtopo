@@ -132,6 +132,7 @@ impl AppState {
             system: super::system::system_text(m, gpu, self.display),
             system_summary: super::system::summary(m, gpu),
             model: source_files(&self.session.sources),
+            activity: self.compute.report_line(),
             failure,
         };
         let scene_title = self
