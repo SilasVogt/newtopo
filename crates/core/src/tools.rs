@@ -599,7 +599,13 @@ impl Scene {
         // Parameters some ops evaluate before the document check runs.
         self.precheck_op(op)
             .map_err(|e| Refusal::new(format!("{e:#}")))?;
-        let (doc, out) = self.run_op_inner(op)?;
+        let (mut doc, out) = self.run_op_inner(op)?;
+        // `run_op_inner` starts above the ids held by an open preview's
+        // history; an op that handed out none leaves the counter alone.
+        let base = self.doc().next_id;
+        if doc.next_id == base.max(self.preview_id_floor()) {
+            doc.next_id = base;
+        }
         self.check_document(&doc)
             .map_err(|e| Refusal::new(format!("{e:#}")))?;
         Ok((doc, out))
@@ -653,6 +659,7 @@ impl Scene {
 
     fn run_op_inner(&mut self, op: &Op) -> R<(Document, OpOutcome)> {
         let mut doc = self.doc().clone();
+        doc.next_id = doc.next_id.max(self.preview_id_floor());
         let mut out = OpOutcome::default();
         match op {
             Op::Connect {
