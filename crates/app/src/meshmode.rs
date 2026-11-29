@@ -51,6 +51,7 @@ pub enum MeshTool {
     Space,
     TargetMerge,
     MergeByDistance,
+    MergeAtCenter,
     LoopCleanup,
     Resample,
     Decimate,
@@ -63,9 +64,10 @@ impl MeshTool {
         MeshTool::Relax,
         MeshTool::Space,
     ];
-    pub const MERGE: [MeshTool; 5] = [
+    pub const MERGE: [MeshTool; 6] = [
         MeshTool::TargetMerge,
         MeshTool::MergeByDistance,
+        MeshTool::MergeAtCenter,
         MeshTool::LoopCleanup,
         MeshTool::Resample,
         MeshTool::Decimate,
@@ -80,6 +82,7 @@ impl MeshTool {
             MeshTool::Space => "Space",
             MeshTool::TargetMerge => "Target Merge",
             MeshTool::MergeByDistance => "Merge by Distance",
+            MeshTool::MergeAtCenter => "Merge at Center",
             MeshTool::LoopCleanup => "Loop Cleanup",
             MeshTool::Resample => "Resample",
             MeshTool::Decimate => "Decimate",
@@ -95,6 +98,7 @@ impl MeshTool {
             MeshTool::Space => Cmd::MeshSpace,
             MeshTool::TargetMerge => Cmd::MeshTargetMerge,
             MeshTool::MergeByDistance => Cmd::MeshMergeByDistance,
+            MeshTool::MergeAtCenter => Cmd::MeshMergeAtCenter,
             MeshTool::LoopCleanup => Cmd::MeshLoopCleanup,
             MeshTool::Resample => Cmd::MeshResample,
             MeshTool::Decimate => Cmd::MeshDecimate,
@@ -119,6 +123,7 @@ impl MeshTool {
             MeshTool::Relax
                 | MeshTool::Space
                 | MeshTool::MergeByDistance
+                | MeshTool::MergeAtCenter
                 | MeshTool::LoopCleanup
                 | MeshTool::Resample
                 | MeshTool::Decimate
@@ -615,11 +620,11 @@ impl AppState {
     /// Alt-click: the edge loop through the edge under the pointer. With
     /// `Replace` the selection is cleared only once a loop is found, so a
     /// click that finds none keeps it.
-    pub fn mesh_loop_at(&mut self, at: Pos2, how: Combine) {
+    pub fn mesh_loop_at(&mut self, at: Pos2, how: Combine, ring: bool) {
         if self.mode == Mode::Face {
             self.toast(
                 ToastKind::Info,
-                "Loop selection works in vertex and edge mode.",
+                "Loop and ring selection work in vertex and edge mode.",
             );
             return;
         }
@@ -632,7 +637,12 @@ impl AppState {
         let Some(m) = self.mm.meshes.get(&b).cloned() else {
             return;
         };
-        match me::edge_loop(&m, e[0], e[1]) {
+        let found = if ring {
+            me::edge_ring(&m, e[0], e[1])
+        } else {
+            me::edge_loop(&m, e[0], e[1])
+        };
+        match found {
             Ok(l) => {
                 if how == Combine::Replace {
                     self.sel.clear_mode(self.mode);
@@ -645,9 +655,9 @@ impl AppState {
         }
     }
 
-    /// Loop (L): the loops through the selected edges (or the last one
-    /// clicked).
-    pub fn mesh_select_loops(&mut self) {
+    /// Loop (L) and Ring (R): the loops or rings through the selected
+    /// edges (or the last one clicked).
+    pub fn mesh_select_loops(&mut self, ring: bool) {
         let mut edges = self.mesh_sel_edges();
         if edges.is_empty()
             && let Some(Pick::Edge(b, e)) = self.mm.picks.last().copied()
@@ -664,7 +674,12 @@ impl AppState {
             };
             // One mesh check and adjacency build per body; seeds on a loop
             // already found are not walked again.
-            let all = me::edge_loops(&m, &es).unwrap_or_default();
+            let all = if ring {
+                me::edge_rings(&m, &es)
+            } else {
+                me::edge_loops(&m, &es)
+            }
+            .unwrap_or_default();
             self.combine_elements(b, &all, &[], Combine::Add);
         }
         self.on_selection_changed();
@@ -827,7 +842,8 @@ impl AppState {
                 } else {
                     Combine::Replace
                 };
-                self.mesh_loop_at(p, how);
+                // Ctrl+Alt: the ring of edges across the quads.
+                self.mesh_loop_at(p, how, ctrl);
             }
             return true;
         }
@@ -914,10 +930,10 @@ impl AppState {
                 }
                 Ok(bodies.into_iter().map(|b| (b, Input::Whole)).collect())
             }
-            MeshTool::VertexSlide => {
+            MeshTool::VertexSlide | MeshTool::MergeAtCenter => {
                 let v = self.mesh_sel_verts();
                 if v.is_empty() {
-                    return Err("Vertex Slide: select vertices first".into());
+                    return Err(format!("{}: select vertices first", t.title()));
                 }
                 Ok(v.into_iter()
                     .map(|(b, v)| (b, Input::Vertices(v)))
@@ -1034,6 +1050,12 @@ impl AppState {
                         ..Default::default()
                     },
                 )?
+            }
+            MeshTool::MergeAtCenter => {
+                let Input::Vertices(vs) = input else {
+                    return Err(Refusal::new("Select two or more vertices to merge"));
+                };
+                me::merge_at_center(m, vs, preserve)?
             }
             MeshTool::MergeByDistance => {
                 let scope = match input {
@@ -1977,6 +1999,15 @@ impl AppState {
                     RichText::new("The first vertex disappears; the second stays where it is.")
                         .small()
                         .color(pal.text_dim),
+                );
+            }
+            MeshTool::MergeAtCenter => {
+                ui.label(
+                    RichText::new(
+                        "Merges the selected vertices into one at their average position.",
+                    )
+                    .small()
+                    .color(pal.text_dim),
                 );
             }
             MeshTool::MergeByDistance => {

@@ -7,6 +7,7 @@ use super::tests::{assert_outcome, assert_sound, raw};
 use super::work::{VClass, Work};
 use super::*;
 use glam::DVec3;
+use std::collections::BTreeSet;
 
 fn gid(ny: usize, i: usize, j: usize) -> u32 {
     (i * (ny + 1) + j) as u32
@@ -819,4 +820,279 @@ fn slide_candidates_follow_the_feature_rules() {
     assert_eq!(of(on_edge).len(), 2);
     assert_eq!(of(free).len(), 4);
     assert!(slide_candidates(&c, &[9999], Preserve::default()).is_err());
+}
+
+/// A 5 × 5 plate whose cells (2, 1), (2, 2) and (2, 3) are one octagon.
+fn plate_with_ngon() -> EditMesh {
+    let n = 5;
+    let mut m = plane(n, 5.0);
+    let cell = |i: usize, j: usize| i * n + j;
+    let ring = [
+        (2, 1),
+        (3, 1),
+        (3, 2),
+        (3, 3),
+        (3, 4),
+        (2, 4),
+        (2, 3),
+        (2, 2),
+    ];
+    let p = &mut m.polygons[cell(2, 1)];
+    p.verts = ring.iter().map(|&(i, j)| gid(n, i, j)).collect();
+    p.normals = vec![DVec3::Z; 8];
+    p.uvs = Some(
+        ring.iter()
+            .map(|&(i, j)| glam::DVec2::new(i as f64 / 5.0, j as f64 / 5.0))
+            .collect(),
+    );
+    // Remove the two cells it swallowed (higher index first).
+    m.polygons.remove(cell(2, 3));
+    m.polygons.remove(cell(2, 2));
+    assert!(m.issues().is_empty(), "{:?}", m.issues());
+    m
+}
+
+/// A loop that ends at an n-gon crosses it and carries on; a loop along
+/// the side of an n-gon runs past the vertices that have three edges.
+#[test]
+fn loop_goes_through_and_along_an_ngon() {
+    let n = 5;
+    let m = plate_with_ngon();
+    let e = |a: (usize, usize), b: (usize, usize)| {
+        let (x, y) = (gid(n, a.0, a.1), gid(n, b.0, b.1));
+        [x.min(y), x.max(y)]
+    };
+    // Row 2 runs into the octagon at (2, 2) and leaves it at (3, 2).
+    let across = sorted(vec![
+        e((0, 2), (1, 2)),
+        e((1, 2), (2, 2)),
+        e((3, 2), (4, 2)),
+        e((4, 2), (5, 2)),
+    ]);
+    for seed in [e((0, 2), (1, 2)), e((4, 2), (5, 2))] {
+        assert_eq!(sorted(edge_loop(&m, seed[0], seed[1]).unwrap()), across);
+    }
+    // Column 2 is the octagon's side.
+    let along = sorted((0..5).map(|j| e((2, j), (2, j + 1))).collect());
+    assert_eq!(
+        sorted(edge_loop(&m, gid(n, 2, 0), gid(n, 2, 1)).unwrap()),
+        along
+    );
+    // Row 1 ends at the octagon's corner (2, 1), where straight on is its
+    // side: the loop takes it, as on a grid.
+    assert_eq!(edge_loop(&m, gid(n, 0, 1), gid(n, 1, 1)).unwrap().len(), 5);
+}
+
+/// At a pole with two edges inside the 30° limit there is no clear way on:
+/// the loop stops instead of taking the straighter one.
+#[test]
+fn loop_stops_at_a_pole_with_two_edges_about_straight_on() {
+    let fan = |degs: [f64; 5]| {
+        let mut pts = vec![DVec3::ZERO];
+        pts.extend(degs.map(|d| {
+            let a = d.to_radians();
+            DVec3::new(a.cos(), a.sin(), 0.0)
+        }));
+        let polys = (0..5u32).map(|i| vec![0, 1 + i, 1 + (i + 1) % 5]).collect();
+        raw(pts, polys)
+    };
+    // Coming in from vertex 5 (at 180°): edges 25° and 20° off straight on.
+    let m = fan([-100.0, -25.0, 20.0, 100.0, 180.0]);
+    assert!(m.issues().is_empty(), "{:?}", m.issues());
+    assert_eq!(edge_loop(&m, 5, 0).unwrap(), vec![[0, 5]]);
+    // One edge inside the limit: the loop takes it.
+    let m = fan([-100.0, -40.0, 20.0, 100.0, 180.0]);
+    assert_eq!(sorted(edge_loop(&m, 5, 0).unwrap()), vec![[0, 3], [0, 5]]);
+}
+
+/// A loop is the same from either end: a way on that only one direction
+/// would take is not taken.
+#[test]
+fn loop_is_the_same_from_either_end() {
+    let fan = |degs: [f64; 5]| {
+        let mut pts = vec![DVec3::ZERO];
+        pts.extend(degs.map(|d| {
+            let a = d.to_radians();
+            DVec3::new(a.cos(), a.sin(), 0.0)
+        }));
+        let polys = (0..5u32).map(|i| vec![0, 1 + i, 1 + (i + 1) % 5]).collect();
+        raw(pts, polys)
+    };
+    // From vertex 1 (at -160°) vertex 4 (at 20°) is the one edge straight
+    // on; from vertex 4 both 1 and 2 (at -140°) are within 30°.
+    let m = fan([-160.0, -140.0, -60.0, 20.0, 100.0]);
+    assert!(m.issues().is_empty(), "{:?}", m.issues());
+    assert_eq!(edge_loop(&m, 1, 0).unwrap(), vec![[0, 1]]);
+    assert_eq!(edge_loop(&m, 4, 0).unwrap(), vec![[0, 4]]);
+    // Every loop of the plate with an n-gon is the same from each of its
+    // edges.
+    let m = plate_with_ngon();
+    for (a, b) in m.edges() {
+        let l = sorted(edge_loop(&m, a, b).unwrap());
+        for [x, y] in &l {
+            assert_eq!(sorted(edge_loop(&m, *x, *y).unwrap()), l, "seed {a}-{b}");
+        }
+    }
+}
+
+/// A loop that comes from inside the surface stops at an open boundary; it
+/// does not turn onto the rim of a hole.
+#[test]
+fn loop_from_inside_stops_at_an_open_boundary() {
+    let n = 3;
+    let mut m = plane(n, 1.0);
+    // Remove the middle cell (polygons are numbered i × n + j).
+    m.polygons.remove(n + 1);
+    assert!(m.issues().is_empty(), "{:?}", m.issues());
+    // (0,1)-(1,1) runs into the hole's corner; straight on is the rim.
+    let (a, b) = (gid(n, 0, 1), gid(n, 1, 1));
+    assert_eq!(edge_loop(&m, a, b).unwrap(), vec![[a.min(b), a.max(b)]]);
+    // The rim itself is still one loop.
+    let rim = edge_loop(&m, gid(n, 1, 1), gid(n, 2, 1)).unwrap();
+    assert_eq!(rim.len(), 4);
+}
+
+/// Rings of many seeds: one mesh check and adjacency build, each ring
+/// walked once.
+#[test]
+fn edge_rings_of_all_edges_is_linear() {
+    let n = 60;
+    let m = plane(n, 1.0);
+    let seeds: Vec<[u32; 2]> = m.edges().iter().map(|&(a, b)| [a, b]).collect();
+    let _ = pick::take_counts();
+    let all = edge_rings(&m, &seeds).unwrap();
+    let (builds, steps) = pick::take_counts();
+    assert_eq!(builds, 1);
+    assert!(
+        steps <= 2 * seeds.len(),
+        "{steps} steps for {} edges",
+        seeds.len()
+    );
+    let mut got: Vec<(u32, u32)> = all.iter().map(|&[a, b]| (a, b)).collect();
+    got.sort_unstable();
+    assert_eq!(got, m.edges(), "every edge exactly once");
+    let [a, b] = seeds[seeds.len() / 2];
+    assert_eq!(
+        edge_rings(&m, &[[a, b]]).unwrap(),
+        edge_ring(&m, a, b).unwrap()
+    );
+}
+
+#[test]
+fn ring_runs_across_quads_and_stops_at_other_polygons() {
+    // Around a cube: a ring of an edge on one side goes right round.
+    let c = cube(3, 1.0);
+    let (a, b) = c
+        .edges()
+        .into_iter()
+        .find(|&(a, b)| {
+            let w = Work::new(&c, Preserve::default().mask());
+            w.vclass(a) == VClass::Free && w.vclass(b) == VClass::Free
+        })
+        .unwrap();
+    let r = edge_ring(&c, a, b).unwrap();
+    assert_eq!(r.len(), 12, "four sides of three quads");
+    assert_eq!(
+        sorted(r.clone())
+            .windows(2)
+            .filter(|w| w[0] == w[1])
+            .count(),
+        0
+    );
+    let dir = (c.positions[b as usize] - c.positions[a as usize]).normalize();
+    for [x, y] in &r {
+        let d = (c.positions[*y as usize] - c.positions[*x as usize]).normalize();
+        assert!(d.dot(dir).abs() > 1.0 - 1e-9, "parallel edges");
+    }
+    // On an open plate the ring ends at both borders.
+    let n = 4;
+    let p = plane(n, 1.0);
+    let r = edge_ring(&p, gid(n, 1, 2), gid(n, 2, 2)).unwrap();
+    assert_eq!(r.len(), 5);
+    assert_eq!(
+        r[2],
+        [gid(n, 1, 2), gid(n, 2, 2)],
+        "the clicked edge is in the middle"
+    );
+    // It stops at an n-gon.
+    let m = plate_with_ngon();
+    let r = edge_ring(&m, gid(5, 0, 2), gid(5, 0, 3)).unwrap();
+    assert_eq!(r.len(), 3, "two quads, then the octagon");
+    assert!(edge_ring(&p, 0, 999).is_err());
+}
+
+#[test]
+fn merge_at_center_joins_far_vertices_at_their_average() {
+    let n = 4;
+    let m = plane(n, 1.0);
+    // The four corners of one inner cell: far apart for Merge by Distance,
+    // one vertex afterwards, in the middle of the cell.
+    let vs = [gid(n, 1, 1), gid(n, 2, 1), gid(n, 2, 2), gid(n, 1, 2)];
+    let want = vs.iter().map(|&v| m.positions[v as usize]).sum::<DVec3>() / 4.0;
+    let r = merge_at_center(&m, &vs, Preserve::default()).unwrap();
+    assert_outcome(&m, &r, "merge at center");
+    assert_eq!(r.mesh.stats().verts + 3, m.stats().verts);
+    let left: BTreeSet<u32> = vs
+        .iter()
+        .filter_map(|&v| r.vertex_map[v as usize])
+        .collect();
+    assert_eq!(left.len(), 1, "one vertex is left");
+    let at = r.mesh.positions[*left.iter().next().unwrap() as usize];
+    assert!(at.distance(want) < 1e-12, "{at:?}");
+    // Two vertices of an edge: its midpoint.
+    let r = merge_at_center(&m, &[gid(n, 1, 1), gid(n, 2, 1)], Preserve::default()).unwrap();
+    assert_eq!(r.mesh.stats().verts + 1, m.stats().verts);
+    let (a, b) = (gid(n, 1, 1), gid(n, 2, 1));
+    let mid = (m.positions[a as usize] + m.positions[b as usize]) * 0.5;
+    let at = r.mesh.positions[r.vertex_map[a as usize]
+        .or(r.vertex_map[b as usize])
+        .unwrap() as usize];
+    assert!(at.distance(mid) < 1e-12, "{at:?}");
+    // Refusals.
+    assert!(merge_at_center(&m, &[gid(n, 1, 1)], Preserve::default()).is_err());
+    assert!(merge_at_center(&m, &[0, 999], Preserve::default()).is_err());
+}
+
+/// Merge at Center keeps to the feature rules however far apart the
+/// vertices are: a vertex on one hard line never merges onto another line.
+#[test]
+fn merge_at_center_never_moves_a_feature_vertex_off_its_curve() {
+    let n = 4;
+    let mut m = plane(n, 1.0);
+    let hard = EdgeFlags {
+        hard: true,
+        ..EdgeFlags::NONE
+    };
+    // Hard lines along j = 1 and j = 3.
+    let mut flagged = Vec::new();
+    for j in [1, 3] {
+        for i in 0..n {
+            let (a, b) = (gid(n, i, j), gid(n, i + 1, j));
+            flagged.push(FlaggedEdge {
+                a: a.min(b),
+                b: a.max(b),
+                flags: hard,
+            });
+        }
+    }
+    flagged.sort_by_key(|e| (e.a, e.b));
+    m.flagged = flagged.clone();
+    assert!(m.issues().is_empty(), "{:?}", m.issues());
+    let (on_a, free, on_b) = (gid(n, 2, 1), gid(n, 2, 2), gid(n, 2, 3));
+    let r = merge_at_center(&m, &[on_a, free, on_b], Preserve::default()).unwrap();
+    assert!(r.mesh.issues().is_empty(), "{:?}", r.mesh.issues());
+    // The free vertex merged; both line vertices are still there, where
+    // they were, and both lines still have their four hard edges.
+    assert_eq!(r.mesh.stats().verts + 1, m.stats().verts);
+    for v in [on_a, on_b] {
+        let t = r.vertex_map[v as usize].expect("stays") as usize;
+        assert_eq!(
+            r.mesh.positions[t].y, m.positions[v as usize].y,
+            "on its line"
+        );
+    }
+    assert_ne!(r.vertex_map[on_a as usize], r.vertex_map[on_b as usize]);
+    assert_eq!(r.mesh.flagged.len(), flagged.len());
+    // Two vertices on different lines, nothing between them: refused.
+    assert!(merge_at_center(&m, &[on_a, on_b], Preserve::default()).is_err());
 }

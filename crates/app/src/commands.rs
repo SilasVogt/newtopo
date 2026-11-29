@@ -132,6 +132,7 @@ commands! {
     MeshSpace => "mesh.space", "Space", Mesh, None, ["Alt+S"];
     MeshTargetMerge => "mesh.target_merge", "Target Merge", Mesh, None, ["Shift+W"];
     MeshMergeByDistance => "mesh.merge_by_distance", "Merge by Distance", Mesh, None, ["Alt+M"];
+    MeshMergeAtCenter => "mesh.merge_at_center", "Merge at Center", Mesh, None, ["Alt+W"];
     MeshLoopCleanup => "mesh.loop_cleanup", "Loop Cleanup", Mesh, None, ["Shift+C"];
     MeshResample => "mesh.resample", "Resample", Mesh, None, ["Alt+R"];
     MeshDecimate => "mesh.decimate", "Decimate", Mesh, None, ["Shift+D"];
@@ -166,13 +167,13 @@ impl Cmd {
     pub fn scope(self) -> Scope {
         use Cmd::*;
         match self {
-            Connect | Grid | Slice | Iso | Cut | Weld | Collapse | Remove | Snap | Ring
+            Connect | Grid | Slice | Iso | Cut | Weld | Collapse | Remove | Snap
             | RingAlternate | LoopAlternate | CopyRules | PasteRules | PurgeDormant | AutoFill
             | Link | Symmetry | MirrorX | MirrorY | MirrorZ | SymmetryPlanes | Preview
             | Wireframe | FlatShading | ModeObject => Scope::Cad,
             MeshVertexSlide | MeshEdgeSlide | MeshRelax | MeshSpace | MeshTargetMerge
-            | MeshMergeByDistance | MeshLoopCleanup | MeshResample | MeshDecimate
-            | MeshShortestPath => Scope::Mesh,
+            | MeshMergeByDistance | MeshMergeAtCenter | MeshLoopCleanup | MeshResample
+            | MeshDecimate | MeshShortestPath => Scope::Mesh,
             _ => Scope::Both,
         }
     }

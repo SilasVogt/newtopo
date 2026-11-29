@@ -396,7 +396,7 @@ pub const MESH_PROTECT_CORNERS_TIP: &str =
     "Refuse to merge away a corner of the object (where CAD or hard edges end or meet)";
 pub const MESH_LIVE_NOTE: &str =
     "Changing a value redoes the last edit with it (still one undo step).";
-pub const HINT_MESH_SELECT: &str = "Alt-click an edge for its loop · Ctrl-click for the shortest path · Shift-click adds or removes · values update live";
+pub const HINT_MESH_SELECT: &str = "Alt-click an edge for its loop, Ctrl+Alt-click for its ring · Ctrl-click for the shortest path · Shift-click adds or removes · values update live";
 pub const HINT_MESH_VERTEX_SLIDE: &str =
     "Vertex Slide: drag in the viewport to slide the selected vertices along their edges";
 pub const HINT_MESH_EDGE_SLIDE: &str =

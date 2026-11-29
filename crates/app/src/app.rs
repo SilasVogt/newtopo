@@ -836,7 +836,10 @@ impl AppState {
         DisplayParams {
             preview: self.view.preview,
             wireframe: self.view.wireframe,
-            show_verts: self.mode == Mode::Vertex && (!self.view.preview || self.in_mesh_mode()),
+            // Mesh mode shows the vertices in edge mode too, so it is clear
+            // where the edges end.
+            show_verts: (self.mode == Mode::Vertex && (!self.view.preview || self.in_mesh_mode()))
+                || (self.mode == Mode::Edge && self.in_mesh_mode()),
             mesh: self.in_mesh_mode(),
             show_grid: self.prefs.show_grid,
             up: self.prefs.up,
@@ -1213,12 +1216,14 @@ impl AppState {
             MeshSpace => self.mesh_pick_tool(MT::Space),
             MeshTargetMerge => self.mesh_pick_tool(MT::TargetMerge),
             MeshMergeByDistance => self.mesh_pick_tool(MT::MergeByDistance),
+            MeshMergeAtCenter => self.mesh_pick_tool(MT::MergeAtCenter),
             MeshLoopCleanup => self.mesh_pick_tool(MT::LoopCleanup),
             MeshResample => self.mesh_pick_tool(MT::Resample),
             MeshDecimate => self.mesh_pick_tool(MT::Decimate),
             MeshShortestPath => self.mesh_shortest_path_cmd(),
             MeshDiscard => self.mesh_discard(),
-            Loop if self.in_mesh_mode() => self.mesh_select_loops(),
+            Loop if self.in_mesh_mode() => self.mesh_select_loops(false),
+            Ring if self.in_mesh_mode() => self.mesh_select_loops(true),
             ModeVertex => self.set_mode(Mode::Vertex),
             ModeEdge => self.set_mode(Mode::Edge),
             ModeFace => self.set_mode(Mode::Face),
@@ -1604,6 +1609,16 @@ impl AppState {
             let b = Binding::new(key, mods);
             if let Some((cmd, double)) = self.dispatcher.press_ex(&self.keymap, b, self.time) {
                 if double {
+                    // A double command of the other editing mode ("every
+                    // other in ring" in mesh mode): the single command's
+                    // result stands.
+                    use crate::commands::Scope;
+                    if matches!(
+                        (cmd.scope(), self.in_mesh_mode()),
+                        (Scope::Cad, true) | (Scope::Mesh, false)
+                    ) {
+                        continue;
+                    }
                     // The first press already ran the single command: undo
                     // its selection change so the double command starts fresh.
                     if let Some(prev) = self.sel_before_key.take() {
