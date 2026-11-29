@@ -284,9 +284,9 @@ Recommends: libvulkan1, mesa-vulkan-drivers | vulkan-icd, libxkbcommon0, libwayl
 Section: graphics
 Priority: optional
 Homepage: https://github.com/SilasVogt/newtopo
-Description: Turn CAD solids into clean, game-ready polygon meshes
- newtopo imports STEP and IGES CAD models and builds clean quad-dominant
- meshes from them for games and real-time use. Installs to /opt/newtopo
+Description: Turn CAD solids into optimized, game-ready polygon meshes
+ newtopo imports STEP and IGES CAD models and builds low-poly meshes of
+ quads and triangles from them for games and real-time use. Installs to /opt/newtopo
  with newtopo and newtopo-cli in /usr/bin.
 EOF
   find "$deb" -type d -exec chmod 0755 {} +

@@ -3,7 +3,7 @@ name = "newtopo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Turn CAD solids into clean, game-ready polygon meshes"
+description = "Turn CAD solids into optimized, game-ready polygon meshes"
 
 [features]
 default = ["occt"]

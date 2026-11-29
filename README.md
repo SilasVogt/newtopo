@@ -2,7 +2,7 @@
 
 # newtopo
 
-Turn CAD solids (STEP, IGES) into clean, game-ready polygon meshes.
+Turn CAD solids (STEP, IGES) into optimized, game-ready polygon meshes.
 
 newtopo loads the exact B-rep of a CAD model. Every CAD face starts as one
 polygon. You add edge lines that follow the exact surfaces (Connect, Surface
@@ -10,6 +10,11 @@ Grid, Slice, Iso, Cut), auto-fill splits what's left into quads and
 triangles using only existing vertices, and you export FBX, OBJ or glTF, or
 send the mesh straight to Blender. Every rule stays editable: change a count
 and the mesh regenerates.
+
+newtopo is for real-time and game assets, where polygon count matters more
+than edge flow. You get quads where you lay lines, and triangles, fans and
+large polygons where they save geometry (flat faces, caps, around holes). It
+does not produce all-quad, subdivision-ready topology and does not try to.
 
 **Status: early access (v0.2).** The product and engineering spec is
 [`SPEC.md`](SPEC.md). What's done and what's still open is tracked in

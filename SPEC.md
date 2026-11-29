@@ -1,7 +1,7 @@
 # newtopo: product and engineering spec
 
-A desktop app that turns CAD solids (STEP/IGES) into clean, game-ready polygon
-meshes. The artist puts edge lines on the exact CAD surfaces, the app fills
+A desktop app that turns CAD solids (STEP/IGES) into optimized, game-ready
+polygon meshes (quads and triangles; not all-quad subdivision topology). The artist puts edge lines on the exact CAD surfaces, the app fills
 the rest, and the result goes to Blender, Maya, 3ds Max or a file.
 
 Status: draft v0.2 (2026-11-14). Audience: the implementing agent.
