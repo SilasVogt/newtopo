@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>newtopo: low-poly game meshes from CAD solids</title>
-  <meta name="description" content="newtopo turns STEP and IGES solids into optimized, game-ready meshes of quads and triangles. Put edge lines on the exact CAD surfaces, let auto-fill finish the mesh, and export FBX, OBJ, glTF or send it to Blender. Open source, early access.">
+  <meta name="description" content="newtopo turns STEP and IGES solids into optimized, game-ready meshes of quads, triangles and n-gons. Put edge lines on the exact CAD surfaces, let auto-fill finish the mesh, and export FBX, OBJ, glTF or send it to Blender. Open source, early access.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#0e1114" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f2f4f5" media="(prefers-color-scheme: light)">
@@ -59,7 +59,7 @@
     <section class="hero wrap" id="top" aria-labelledby="hero-title">
       <div class="hero__copy">
         <h1 id="hero-title">Low-poly game meshes from CAD solids.</h1>
-        <p class="hero__sub">Lay edge lines on the exact surfaces of a STEP or IGES model. newtopo fills the rest with quads and triangles, without adding a vertex. It is built for optimized real-time assets, not for all-quad subdivision meshes.</p>
+        <p class="hero__sub">Lay edge lines on the exact surfaces of a STEP or IGES model. Auto-fill can split what is left into quads and triangles without adding a vertex. It is built for optimized real-time assets, not for all-quad subdivision meshes.</p>
         <div class="hero__cta">
           <a class="btn" href="#download" data-download-cta>Download</a>
           <a class="btn btn--ghost" href="#loop">How it works</a>
@@ -103,7 +103,7 @@
              alt="The part as a tessellated export: fans of long, thin triangles across the flat top and slivers along the fillets.">
         <!-- SCREENSHOT: compare-after. Preview mode of the same part after newtopo. Same camera as compare-before. 940x620. -->
         <img draggable="false" class="compare__img compare__after shot" data-shot="compare-after" src="assets/art/compare-quads.svg" width="940" height="620" loading="lazy"
-             alt="The same part after newtopo: rows of quads that follow the fillets, walls and boss.">
+             alt="The same part after newtopo: rows of quads that follow the fillets, walls and boss, with a few triangles on the flat top.">
         <span class="compare__handle" aria-hidden="true"></span>
         <input class="compare__range" type="range" min="0" max="100" value="50" step="1"
                aria-label="Slide to compare the tessellated export with the newtopo mesh">
@@ -148,7 +148,7 @@
           <li class="step" data-step="3">
             <figure class="step__art shot" data-shot="loop-preview">
               <!-- SCREENSHOT: loop-preview. Preview mode (V) showing only the output mesh. 600x400. -->
-              <img src="assets/art/loop-preview.svg" width="600" height="400" loading="lazy" alt="Preview of the finished mesh: flat-shaded quads with every edge drawn.">
+              <img src="assets/art/loop-preview.svg" width="600" height="400" loading="lazy" alt="Preview of the finished mesh: flat-shaded quads and triangles with every edge drawn.">
             </figure>
             <h3>Clean up, preview, export</h3>
             <p>Remove, collapse or weld what you don't want, then press <kbd>V</kbd> to see exactly what export will write. Batch-rename, run a quick UV unwrap, and send it out.</p>

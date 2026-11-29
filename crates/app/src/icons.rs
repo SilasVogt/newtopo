@@ -98,7 +98,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let ring = |x: f32, y: f32, r: f32| painter.circle_stroke(g.p(x, y), g.r(r), st);
     let faint = color.gamma_multiply(0.35);
     match icon {
-        // Component modes share one quad (newtopo makes quad meshes).
+        // Component modes share one quad.
         Icon::Vertex => {
             poly(
                 &[(2.5, 12.5), (4.5, 3.5), (13.5, 3.5), (11.5, 12.5)],

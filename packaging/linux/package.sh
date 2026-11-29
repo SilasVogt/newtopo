@@ -285,9 +285,10 @@ Section: graphics
 Priority: optional
 Homepage: https://github.com/SilasVogt/newtopo
 Description: Turn CAD solids into optimized, game-ready polygon meshes
- newtopo imports STEP and IGES CAD models and builds low-poly meshes of
- quads and triangles from them for games and real-time use. Installs to /opt/newtopo
- with newtopo and newtopo-cli in /usr/bin.
+ newtopo imports STEP and IGES CAD models. You lay edge lines on their
+ exact surfaces and get low-poly meshes of quads, triangles and n-gons for
+ games and real-time use. Installs to /opt/newtopo with newtopo and
+ newtopo-cli in /usr/bin.
 EOF
   find "$deb" -type d -exec chmod 0755 {} +
   dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/${name/linux-$arch/linux-amd64}.deb" >/dev/null
