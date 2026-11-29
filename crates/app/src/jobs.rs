@@ -1077,6 +1077,15 @@ impl AppState {
         }
     }
 
+    /// The user confirmed `c`: apply its ops with `confirmed: true` (one
+    /// undo step when several), then, once accepted, what the tool that
+    /// asked does after its op (SPEC §5.12: only on acceptance).
+    pub fn confirm_accepted(&mut self, c: crate::app::Confirm) {
+        let ops: Vec<Op> = c.ops.into_iter().map(with_confirmed).collect();
+        let done = ops.clone();
+        self.apply_group_then(ops, false, move |st, _| st.after_confirmed(&done));
+    }
+
     pub fn dialogs_ui(&mut self, ctx: &egui::Context) {
         let pal = self.pal;
         let active = self.active_modal();
@@ -1102,12 +1111,7 @@ impl AppState {
             // the dialog stays until they can run.
             if ok && !self.refuse_if_busy() {
                 self.ui.confirm = None;
-                let ops: Vec<Op> = c.ops.into_iter().map(with_confirmed).collect();
-                if ops.len() == 1 {
-                    self.apply(ops.into_iter().next().expect("op"));
-                } else {
-                    self.apply_group(ops);
-                }
+                self.confirm_accepted(c);
             } else if close {
                 self.ui.confirm = None;
             }

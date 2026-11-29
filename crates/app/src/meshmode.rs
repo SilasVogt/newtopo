@@ -1356,6 +1356,7 @@ impl AppState {
         let job_op = op.clone();
         let job_params = params.clone();
         let opening = opens.is_some();
+        let tool = op.tool;
         let started = self.start_compute(
             op.tool.title(),
             move |s: &mut Scene| {
@@ -1391,7 +1392,16 @@ impl AppState {
                     st.mesh_finish(op, amend, new_run, opens, w, store, params);
                 }
                 // Cancelled or failed as a whole: nothing was stored.
-                Err(_) => st.mesh_not_run(new_run),
+                Err(e) => {
+                    // The steps say what became of the edit, as for ops.
+                    use crate::report::Outcome;
+                    let o = match e {
+                        crate::compute::Ended::Failed => Outcome::Failed,
+                        crate::compute::Ended::Cancelled => Outcome::Cancelled,
+                    };
+                    st.session.mesh_edit(tool.title(), o);
+                    st.mesh_not_run(new_run);
+                }
             },
         );
         // It could not start at all (no worker): the same as a cancel.
@@ -1589,7 +1599,16 @@ impl AppState {
     pub fn mesh_params_changed(&mut self) {
         let t = self.mm.tool;
         // While the last values still compute, the newest run when it
-        // ends, for this tool.
+        // ends, for this tool. A held change of another tool's values is
+        // kept: this tool has no edit to redo yet (it was picked while the
+        // other computed), so its values simply stay in the panel for its
+        // own run.
+        if let Some(crate::compute::Held::MeshParams(other)) = self.compute.held
+            && other != t
+            && self.compute.kernel_busy()
+        {
+            return;
+        }
         if self.hold_if_busy(crate::compute::Held::MeshParams(t)) {
             return;
         }

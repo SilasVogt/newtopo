@@ -1028,7 +1028,9 @@ impl AppState {
                     .on_hover_text(format!("{}  ({})", cmd.label(), self.keymap.label(cmd)));
                 if r.clicked() {
                     if self.tool.active == t {
-                        self.tool.active = Tool::Select;
+                        // Leaving the tool as Esc does (an Iso line's
+                        // worker is cancelled with it).
+                        self.activate_tool(Tool::Select);
                     } else {
                         self.activate_tool(t);
                     }
@@ -1120,7 +1122,9 @@ impl AppState {
                             egui::Button::new(S::CUT_UNDO_POINT),
                         )
                         .clicked()
+                        && !self.refuse_if_busy()
                     {
+                        // The path may be the one computing as a Cut.
                         self.tool.cut.pop();
                     }
                 });

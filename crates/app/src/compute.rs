@@ -277,6 +277,17 @@ impl Compute {
         self.running.is_some() || self.stopping.iter().any(|s| !s.handle.is_finished())
     }
 
+    /// Something runs or waits that only a later frame can pick up: a
+    /// computation, a cancelled one stopping, a view worker, held input or
+    /// a skipped hover preview.
+    pub fn needs_polling(&self) -> bool {
+        self.running.is_some()
+            || !self.kernel_free()
+            || self.iso.is_some()
+            || self.held.is_some()
+            || self.hover_refresh
+    }
+
     /// **The** question for the UI thread: may it call the CAD kernel, or
     /// evaluate the scene (which calls the kernel), now? Not while a
     /// computation runs or a cancelled one has not stopped
@@ -478,10 +489,12 @@ impl AppState {
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
         } else {
+            // Held input first: it rebuilds the view, which the hover
+            // preview then uses.
+            self.run_held();
             if std::mem::take(&mut self.compute.hover_refresh) {
                 self.on_hover_changed();
             }
-            self.run_held();
         }
     }
 
@@ -571,6 +584,12 @@ impl AppState {
     /// superseded view worker is cancelled first (it stops at its next
     /// check). True when refused.
     pub fn refuse_unless_kernel_free(&mut self) -> bool {
+        // The hovered line is cancelled for the kernel's sake; it is built
+        // again once the kernel is free.
+        if self.compute.iso.is_some() {
+            self.tool.iso_preview = None;
+            self.compute.hover_refresh = true;
+        }
         self.compute.drop_iso();
         if self.refuse_if_busy() {
             return true;

@@ -832,7 +832,8 @@ it.
   changed in the panel, are held instead: the newest value runs once the
   computation ends and the view shows its result (the bar says so), with
   the selection and the tool they were made for (a tool picked meanwhile
-  is not run by them). A finished import waits too. Views, navigation,
+  is not run by them, and its own value changes do not replace them: they
+  stay in the panel for that tool's run). A finished import waits too. Views, navigation,
   selection, panels, menus and *Help > Report a problem…* keep working.
   Quitting is allowed: the unsaved-changes prompt still comes first, and
   the computation's result is dropped.
@@ -856,9 +857,11 @@ it.
   pointer has not moved; leaving the Iso tool or mesh-mode entry cancels
   its worker. An Iso click places only a line that is shown.
 - Selection and tool state that follow an op (Collapse and Remove clear
-  the edges they took, Cut clears its path, Show ends a view-only hide)
-  change only once the op is accepted; a cancelled or refused op leaves
-  them. A confirmation dialog stays open while its ops would be refused.
+  the edges they took, Cut clears its path, Target Weld ends its source
+  pick, Show ends a view-only hide) change only once the op is accepted,
+  also when it is accepted after a confirmation; a cancelled or refused
+  op leaves them. A confirmation dialog stays open while its ops would be
+  refused.
 - A computation's result for a scene that was replaced meanwhile is
   dropped.
 - An engine failure (panic) in a computation keeps the document as it was

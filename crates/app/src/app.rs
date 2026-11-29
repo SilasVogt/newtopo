@@ -521,6 +521,12 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         st.ui.was_typing = ctx.egui_wants_keyboard_input();
+        // A computation or view worker started anywhere in this frame
+        // (input, held input replayed, a hover refresh) is looked at again
+        // soon: nothing else may wake an idle window (SPEC §5.12).
+        if st.compute.needs_polling() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
     }
 
     pub fn on_exit(&mut self) {

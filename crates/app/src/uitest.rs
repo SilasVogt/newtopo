@@ -15,6 +15,10 @@ struct Harness {
     app: App,
     t: f64,
     mods: Modifiers,
+    /// The repaint the last frame asked for (`Duration::MAX`: none).
+    repaint: std::time::Duration,
+    /// The modifiers egui was last told about.
+    sent_mods: Option<Modifiers>,
 }
 
 impl Harness {
@@ -29,6 +33,8 @@ impl Harness {
             app,
             t: 1.0,
             mods: Modifiers::NONE,
+            repaint: std::time::Duration::MAX,
+            sent_mods: None,
         };
         h.frames(3);
         h
@@ -36,7 +42,12 @@ impl Harness {
 
     fn frame(&mut self, mut events: Vec<Event>) {
         self.t += 0.05;
-        events.insert(0, Event::ModifiersChanged(self.mods));
+        // Only when they change: an event of any kind makes egui ask for
+        // another frame, which would hide whether the app asks for one.
+        if self.sent_mods != Some(self.mods) {
+            events.insert(0, Event::ModifiersChanged(self.mods));
+            self.sent_mods = Some(self.mods);
+        }
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))),
             time: Some(self.t),
@@ -46,6 +57,11 @@ impl Harness {
         };
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(raw, |ui| app.frame(ui));
+        self.repaint = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.repaint_delay)
+            .unwrap_or(std::time::Duration::MAX);
         out.textures_delta.clear();
     }
 
@@ -3490,7 +3506,9 @@ fn an_iso_worker_holds_the_kernel_for_the_ui_thread() {
         "unevaluated now"
     );
     h.app.st.compute.sync = false;
-    let (j, gate) = gated_view_job();
+    // A worker that ignores its cancel until the gate opens: one inside a
+    // long kernel call.
+    let (j, stuck) = stuck_view_job();
     h.app.st.compute.iso = Some(j);
     assert!(!h.app.st.compute.kernel_free());
     k.held.store(true, Ordering::Relaxed);
@@ -3502,30 +3520,58 @@ fn an_iso_worker_holds_the_kernel_for_the_ui_thread() {
         "no UI-thread kernel call"
     );
     assert_eq!(h.app.st.vd_rev, rev, "the view waits");
+    // A kernel command is refused, the worker being cancelled meanwhile.
     h.app.st.run(Cmd::CheckMesh);
     assert!(
         toast_has(&h, crate::strings::COMPUTE_PREVIEW_BUSY),
         "refused"
     );
+    assert!(h.app.st.compute.iso.is_none(), "dropped, still stopping");
+    assert!(!h.app.st.compute.kernel_free());
     k.held.store(false, Ordering::Relaxed);
-    // Leaving the tool cancels the worker (it stops at its next check).
+    // Leaving the tool cancels the current worker (a new one here).
+    let (j2, gate2) = gated_view_job();
+    h.app.st.compute.iso = Some(j2);
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(h.app.st.compute.iso.is_none());
+    assert!(h.app.st.compute.iso.is_none(), "Esc dropped it");
+    stuck.store(false, Ordering::Relaxed);
     let t0 = std::time::Instant::now();
     while !h.app.st.compute.kernel_free() {
-        assert!(t0.elapsed().as_secs() < 10, "the cancelled worker stops");
+        assert!(t0.elapsed().as_secs() < 10, "the cancelled workers stop");
         h.frames(1);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    drop(gate);
+    drop(gate2);
     h.frames(2);
     assert_ne!(h.app.st.vd_rev, rev, "rebuilt once free");
 }
+
+/// A view worker that does not stop at a cancel until `gate` opens.
+fn stuck_view_job() -> (
+    crate::compute::ViewJob<Vec<Vec<glam::Vec3>>>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let g2 = gate.clone();
+    let j = crate::compute::ViewJob::start(false, "Iso preview", move || {
+        while g2.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        vec![]
+    })
+    .err()
+    .unwrap();
+    (j, gate)
+}
+
+/// Tests that use the process-wide crash session take turns.
+static CRASH_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// B2: a panic caught in a direct mesh tool on the UI thread withdraws
 /// the crash file the hook wrote, so a clean exit leaves none behind.
 #[test]
 fn a_caught_direct_tool_panic_leaves_no_crash_file() {
+    let _session = CRASH_SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().to_path_buf();
     // The hook arms the crash file only on the thread named "main".
@@ -3726,6 +3772,8 @@ fn cancelled_redo_and_discard_change_nothing() {
 /// (the scene is let go before cleanup, but the dirty state is read first).
 #[test]
 fn quitting_during_a_computation_keeps_the_autosave_of_unsaved_work() {
+    // `on_exit` ends the process-wide crash session.
+    let _session = CRASH_SESSION.lock().unwrap_or_else(|e| e.into_inner());
     let (mut h, _) = mesh_harness(false);
     h.app.st.compute.sync = true;
     h.app.st.apply(newtopo_core::Op::SetAutofill { on: false });
@@ -3742,4 +3790,197 @@ fn quitting_during_a_computation_keeps_the_autosave_of_unsaved_work() {
     h.app.on_exit();
     assert!(autosave.exists(), "the unsaved work's autosave stays");
     release(&hold);
+}
+
+// ------------------------------------------------------------ council round 2
+
+/// R2-B1: a Target Weld whose own computation is cancelled keeps its
+/// source pick (it ends only once the weld is accepted).
+#[test]
+fn a_cancelled_weld_keeps_its_source_pick() {
+    let (mut h, _) = mesh_harness(false);
+    h.key(Key::Num1, Modifiers::NONE);
+    let keyed: Vec<usize> = h
+        .app
+        .st
+        .vd
+        .verts
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| matches!(v.sel, crate::selection::VertSel::Key(..)))
+        .map(|(i, _)| i)
+        .take(2)
+        .collect();
+    let (a, b) = (keyed[0], keyed[1]);
+    let src = h.app.st.vd.verts[a].sel.clone();
+    h.app.st.tool.weld_from = Some(src.clone());
+    let hold = hold_next_compute(&mut h);
+    h.app.st.weld(a, b);
+    assert!(h.app.st.compute.busy(), "the weld computes");
+    h.app.st.cancel_compute();
+    release(&hold);
+    frames_until_done(&mut h);
+    assert_eq!(h.app.st.tool.weld_from, Some(src), "the pick stays");
+}
+
+/// R2-B2: a frame with no input in which held input starts the next
+/// computation asks for the next frame (nothing else would wake an idle
+/// window to take its result or show its bar).
+#[test]
+fn a_computation_started_by_held_input_asks_for_frames() {
+    let (mut h, b) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Grid);
+    h.app.st.sel.faces.insert((b, FaceId(0)));
+    h.app.st.tool.seg.u = 2;
+    h.app.st.tool.seg.v = 2;
+    // The preview is open and drawn already (a bar that first appears
+    // makes egui ask for a frame of its own).
+    h.app.st.apply_segment(false);
+    assert!(h.app.st.doc.in_preview());
+    h.frames(5);
+    h.app.st.tool.seg.u = 3;
+    let hold = hold_next_compute(&mut h);
+    // Panel changes (not the wheel, which keeps its own repaints).
+    h.app.st.apply_segment(false);
+    h.app.st.tool.seg.u = 5;
+    h.app.st.apply_segment(false);
+    assert!(h.app.st.compute.held.is_some());
+    let hold2 = hold_next_compute(&mut h);
+    release(&hold);
+    let t0 = std::time::Instant::now();
+    loop {
+        assert!(t0.elapsed().as_secs() < 10);
+        // Toasts ask for repaints of their own: none here.
+        h.app.st.toasts.items.clear();
+        h.frames(1);
+        if h.app.st.compute.held.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(h.app.st.compute.busy(), "the held change computes now");
+    assert!(
+        h.repaint < std::time::Duration::from_secs(1),
+        "the frame that started it asked for the next one: {:?}",
+        h.repaint
+    );
+    h.app.st.compute.test_hold = None;
+    release(&hold2);
+    frames_until_done(&mut h);
+}
+
+/// N3: a kernel command that cancels the hovered Iso line's worker brings
+/// the line back once the kernel is free (the pointer may not move).
+#[test]
+fn a_command_that_drops_the_iso_line_brings_it_back() {
+    let (mut h, _) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Iso);
+    h.app.st.compute.sync = false;
+    let (j, gate) = gated_view_job();
+    h.app.st.compute.iso = Some(j);
+    h.app.st.run(Cmd::CheckMesh);
+    assert!(h.app.st.compute.hover_refresh, "the line is to be rebuilt");
+    drop(gate);
+    let t0 = std::time::Instant::now();
+    while h.app.st.compute.hover_refresh {
+        assert!(t0.elapsed().as_secs() < 10);
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// N7: a held change for the running tool is not replaced by a value
+/// change of a tool picked meanwhile (that one has no edit to redo yet).
+#[test]
+fn a_held_change_is_not_replaced_by_another_tools_values() {
+    let (mut h, _) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    h.app.st.mm.params.relax_iterations = 3;
+    h.app.st.run(Cmd::MeshRelax);
+    let hold = hold_next_compute(&mut h);
+    h.app.st.mm.params.relax_iterations = 6;
+    h.app.st.mesh_params_changed();
+    h.app.st.mm.params.relax_iterations = 8;
+    h.app.st.mesh_params_changed();
+    h.app.st.mm.tool = crate::meshmode::MeshTool::Space;
+    h.app.st.mesh_params_changed();
+    assert_eq!(
+        h.app.st.compute.held,
+        Some(crate::compute::Held::MeshParams(
+            crate::meshmode::MeshTool::Relax
+        ))
+    );
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+    assert_eq!(
+        h.app.st.mm.shown_params.as_ref().unwrap().relax_iterations,
+        8
+    );
+}
+
+/// Ops re-applied from the confirmation dialog do what their tool does on
+/// acceptance: a confirmed Target Weld ends its source pick, a confirmed
+/// Collapse takes its edge out of the selection.
+#[test]
+fn confirmed_ops_do_their_tools_follow_up() {
+    let (mut h, _) = mesh_harness(false);
+    h.key(Key::Num1, Modifiers::NONE);
+    let keyed: Vec<(BodyId, newtopo_core::keys::VertexKey)> = h
+        .app
+        .st
+        .vd
+        .verts
+        .iter()
+        .filter_map(|v| match &v.sel {
+            crate::selection::VertSel::Key(b, k) => Some((*b, k.clone())),
+            _ => None,
+        })
+        .take(2)
+        .collect();
+    h.app.st.tool.weld_from = Some(h.app.st.vd.verts[0].sel.clone());
+    let weld = newtopo_core::Op::Weld {
+        body: Some(keyed[0].0),
+        from: keyed[0].1.clone(),
+        to: keyed[1].1.clone(),
+        confirmed: false,
+    };
+    let rev = h.app.st.doc.revision;
+    h.app.st.confirm_accepted(crate::app::Confirm {
+        title: String::new(),
+        body: String::new(),
+        ops: vec![weld],
+    });
+    if h.app.st.doc.revision != rev {
+        assert!(h.app.st.tool.weld_from.is_none(), "accepted: the pick ends");
+    } else {
+        assert!(h.app.st.tool.weld_from.is_some(), "refused: the pick stays");
+    }
+    // The follow-ups themselves.
+    let (eb, ek) = h
+        .app
+        .st
+        .vd
+        .edges
+        .iter()
+        .find_map(|e| match &e.sel {
+            Some(crate::selection::EdgeSel::Key(b, k)) => Some((*b, k.clone())),
+            _ => None,
+        })
+        .expect("a generated edge");
+    let e = crate::selection::EdgeSel::Key(eb, ek.clone());
+    h.app.st.sel.edges.insert(e.clone());
+    h.app.st.tool.weld_from = Some(h.app.st.vd.verts[0].sel.clone());
+    let collapse = newtopo_core::Op::Collapse {
+        body: Some(eb),
+        edge: ek,
+        confirmed: true,
+    };
+    h.app.st.after_confirmed(&[collapse]);
+    assert!(!h.app.st.sel.edges.contains(&e));
+    assert!(
+        h.app.st.tool.weld_from.is_some(),
+        "only a weld ends the pick"
+    );
 }

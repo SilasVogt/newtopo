@@ -967,8 +967,8 @@ impl AppState {
         if self.refuse_if_busy() {
             return;
         }
-        self.tool.weld_from = None;
         if self.is_locked(self.vd.verts[from].body) || self.is_locked(self.vd.verts[to].body) {
+            self.tool.weld_from = None;
             self.toast(ToastKind::Info, S::TOAST_LOCKED_SKIPPED);
             return;
         }
@@ -981,12 +981,42 @@ impl AppState {
                     to: kb.clone(),
                     confirmed: false,
                 };
-                self.apply(op);
+                // The source pick ends once the weld is accepted; a
+                // cancelled or refused weld keeps it.
+                let picked = self.tool.weld_from.clone();
+                self.apply_then(op, move |st, _| {
+                    if st.tool.weld_from == picked {
+                        st.tool.weld_from = None;
+                    }
+                });
             }
             (VertSel::Key(..), VertSel::Key(..)) => {
+                self.tool.weld_from = None;
                 self.toast(ToastKind::Warn, "Both vertices must be on the same object.")
             }
-            _ => self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY),
+            _ => {
+                self.tool.weld_from = None;
+                self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY)
+            }
+        }
+    }
+
+    /// After confirmed ops were accepted: the follow-up their tool does on
+    /// acceptance (Collapse takes its edges out of the selection, a Target
+    /// Weld ends its source pick).
+    pub fn after_confirmed(&mut self, ops: &[Op]) {
+        for op in ops {
+            match op {
+                Op::Collapse {
+                    body: Some(b),
+                    edge,
+                    ..
+                } => {
+                    self.sel.edges.remove(&EdgeSel::Key(*b, edge.clone()));
+                }
+                Op::Weld { .. } => self.tool.weld_from = None,
+                _ => {}
+            }
         }
     }
 
