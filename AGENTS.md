@@ -75,8 +75,9 @@ If the model is missing and the bug needs it, ask the reporter. Do not guess.
   decide and record it in [`docs/QUESTIONS.md`](docs/QUESTIONS.md) or the
   area's file in [`docs/notes/`](docs/notes/).
 - **The app never changes the mesh on its own.** CAD-stage tools open a
-  preview and apply on confirmation (SPEC §5.10). Mesh mode (SPEC §9.5) has
-  no preview by design: each edit applies at once as one undo step. No
+  preview and apply on confirmation (SPEC §5.10). In mesh mode (SPEC §9.5.14)
+  the tools with values preview the same way, and the direct tools (slides,
+  Target Merge, Merge at Center) apply at once as one undo step each. No
   automatic topology changes in either.
 - **An op either leaves a valid mesh or is refused with a reason.**
 - **No telemetry and no uploads.** Do not add network requests.

@@ -704,6 +704,7 @@ impl AppState {
                 self.session.open(&path);
                 self.end_compare();
                 self.drop_held_import();
+                self.forget_mesh_edit_state();
                 self.demo = None;
                 self.prefs.push_recent(&path);
                 self.dirty_settings = true;
@@ -839,6 +840,7 @@ impl AppState {
                 self.owned_autosaves.insert(autosave.to_path_buf());
                 self.end_compare();
                 self.drop_held_import();
+                self.forget_mesh_edit_state();
                 self.demo = None;
                 self.doc.path = original;
                 self.doc.bump();

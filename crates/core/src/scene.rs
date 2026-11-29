@@ -459,6 +459,9 @@ impl Scene {
     pub fn begin_preview(&mut self) {
         if self.preview.is_none() {
             self.coalesce = None;
+            // A mesh edit from before the preview is not amended inside it
+            // (the amendment would become a step of its own on commit).
+            self.amend_mark = None;
             self.preview = Some(PreviewMark {
                 doc: self.doc.clone(),
                 undo: self.undo.clone(),
@@ -505,6 +508,10 @@ impl Scene {
             return;
         };
         self.coalesce = None;
+        // The preview is one step now: a mesh edit made in it can no
+        // longer be amended on its own (that would rewrite the whole step,
+        // or, if nothing changed, the step before the preview).
+        self.amend_mark = None;
         self.undo = m.undo;
         if *m.doc != *self.doc {
             self.undo.push(m.doc);
@@ -524,6 +531,7 @@ impl Scene {
             return;
         };
         self.coalesce = None;
+        self.amend_mark = None;
         self.doc = m.doc;
         self.undo = m.undo;
         self.redo = m.redo;

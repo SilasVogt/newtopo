@@ -68,7 +68,9 @@ impl Scene {
     /// step. Every new mesh must be valid ([`EditMesh::issues`]) and belong
     /// to a body of the document. Afterwards [`Scene::amend_meshes`] may
     /// replace this step while nothing else has changed (live tool
-    /// parameters).
+    /// parameters). In an open preview (§5.10) the step is provisional like
+    /// any other: it becomes part of the preview's one undo step on commit
+    /// and is gone on cancel.
     ///
     /// Returns whether a step was made. When nothing changes (a tool that
     /// found nothing to do, or a body without mesh edits getting its baked
@@ -121,8 +123,7 @@ impl Scene {
     /// or [`Scene::amend_meshes`] left (so the step can be amended). The
     /// camera is not an edit: [`Scene::set_camera`] keeps this.
     pub fn can_amend_meshes(&self) -> bool {
-        self.preview.is_none()
-            && !self.undo.is_empty()
+        !self.undo.is_empty()
             && self
                 .amend_mark
                 .as_ref()
@@ -166,9 +167,6 @@ impl Scene {
         changes: Vec<(BodyId, Option<EditMesh>)>,
         before: &Document,
     ) -> Result<Document, Refusal> {
-        if self.preview.is_some() {
-            return Err(Refusal::new("Apply or discard the preview first"));
-        }
         let mut doc = (*self.doc).clone();
         for (body, mesh) in changes {
             // Only bodies of the document (the loader refuses mesh entries

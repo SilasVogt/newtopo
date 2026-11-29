@@ -863,6 +863,14 @@ fn enter_mesh(h: &mut Harness) {
     assert!(h.app.st.in_mesh_mode());
 }
 
+/// Enter: keep the open preview (the tools with values show their result
+/// as one).
+fn apply(h: &mut Harness) {
+    assert!(h.app.st.doc.in_preview(), "a preview is open");
+    h.key(Key::Enter, Modifiers::NONE);
+    assert!(!h.app.st.doc.in_preview(), "applied");
+}
+
 fn has_edits(h: &Harness, b: BodyId) -> bool {
     h.app.st.doc.scene.as_ref().unwrap().has_mesh_edits(b)
 }
@@ -1254,7 +1262,10 @@ fn mesh_edits_lock_cad_editing_until_discarded() {
     h.app.st.run(Cmd::MeshRelax);
     h.frames(1);
     assert!(has_edits(&h, b), "{:?}", h.app.st.toasts.items.last());
-    assert!(!h.app.st.doc.in_preview(), "no preview in mesh mode");
+    // Shown as a preview; leaving mesh mode waits for Apply or Discard.
+    h.key(Key::M, Modifiers::NONE);
+    assert!(h.app.st.in_mesh_mode(), "the preview is still open");
+    apply(&mut h);
     h.key(Key::M, Modifiers::NONE);
     let grid = Op::Grid {
         patches: PatchSel {
@@ -1290,6 +1301,150 @@ fn mesh_edits_lock_cad_editing_until_discarded() {
     assert!(has_edits(&h, b), "discard is one undo step");
 }
 
+/// The tools with values show their result as a preview with the Apply
+/// bar: values update it, Esc (or Undo) puts everything back, Enter keeps
+/// it as one undo step.
+#[test]
+fn a_mesh_tool_with_values_previews_until_applied() {
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    let sel = h.app.st.sel.edges.clone();
+    assert!(!sel.is_empty());
+    let baked = h.app.st.mm.meshes[&b].clone();
+    h.app.st.mm.params.relax_iterations = 3;
+    h.app.st.run(Cmd::MeshRelax);
+    h.frames(2);
+    assert!(h.app.st.doc.in_preview(), "shown as a preview");
+    let note = h.app.st.mm.preview_note.clone().unwrap();
+    assert!(note.starts_with("Relax"), "{note}");
+    let first = mesh_of(&h, b).unwrap();
+    assert_ne!(*first, *baked);
+    // A value updates the preview.
+    h.app.st.mm.params.relax_iterations = 25;
+    h.app.st.mesh_params_changed();
+    assert!(h.app.st.doc.in_preview());
+    assert_ne!(*mesh_of(&h, b).unwrap(), *first);
+    // Saving waits for the preview.
+    assert!(h.app.st.blocked_by_preview());
+    // Esc: nothing is left, no undo step, and the selection is back.
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frames(2);
+    assert!(!h.app.st.doc.in_preview());
+    assert!(!has_edits(&h, b));
+    assert!(!h.app.st.doc.can_redo(), "a discarded preview is gone");
+    assert_eq!(h.app.st.sel.edges, sel, "the selection from before");
+    assert_eq!(*h.app.st.mm.meshes[&b], *baked);
+    assert!(
+        h.app.st.in_mesh_mode(),
+        "Esc took the preview, not the mode"
+    );
+    // Undo discards an open preview too.
+    h.app.st.run(Cmd::MeshRelax);
+    assert!(h.app.st.doc.in_preview());
+    h.app.st.run(Cmd::Undo);
+    assert!(!h.app.st.doc.in_preview() && !has_edits(&h, b));
+    // Enter keeps it: one undo step, and the values are no longer live.
+    h.app.st.run(Cmd::MeshRelax);
+    let kept = mesh_of(&h, b).unwrap();
+    apply(&mut h);
+    assert_eq!(*mesh_of(&h, b).unwrap(), *kept);
+    h.app.st.mm.params.relax_iterations = 3;
+    h.app.st.mesh_params_changed();
+    assert_eq!(*mesh_of(&h, b).unwrap(), *kept, "applied is applied");
+    h.app.st.run(Cmd::Undo);
+    assert!(!has_edits(&h, b), "one undo step");
+    h.app.st.run(Cmd::Redo);
+    assert_eq!(*mesh_of(&h, b).unwrap(), *kept);
+}
+
+/// A tool whose first run changes nothing opens no preview; a value that
+/// then makes it change something opens one (the edit is never applied
+/// without the bar).
+#[test]
+fn a_value_that_makes_an_unchanged_tool_change_something_opens_the_preview() {
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    h.app.st.mm.params.merge_selected = false;
+    h.app.st.mm.params.merge_pct = 1e-7;
+    let sel = h.app.st.sel.edges.clone();
+    h.app.st.run(Cmd::MeshMergeByDistance);
+    assert!(
+        !h.app.st.doc.in_preview(),
+        "nothing merged, nothing to preview"
+    );
+    assert!(!has_edits(&h, b));
+    // The tool still says what it found, and the selection is untouched.
+    assert!(
+        h.app
+            .st
+            .toasts
+            .items
+            .last()
+            .is_some_and(|t| t.text.contains("No vertices closer")),
+        "{:?}",
+        h.app.st.toasts.items.last()
+    );
+    assert!(h.app.st.mm.preview_note.is_none());
+    assert_eq!(h.app.st.sel.edges, sel);
+    h.app.st.mm.params.merge_pct = 30.0;
+    h.app.st.mesh_params_changed();
+    assert!(has_edits(&h, b), "{:?}", h.app.st.toasts.items.last());
+    assert!(h.app.st.doc.in_preview(), "the edit is a preview");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.app.st.doc.in_preview() && !has_edits(&h, b));
+    assert_eq!(h.app.st.sel.edges, sel, "Discard puts the selection back");
+}
+
+/// A scene replaced while a mesh preview is open takes nothing of it
+/// along: the abandoned edit is not logged as applied in the next scene.
+#[test]
+fn a_new_scene_forgets_an_open_mesh_preview() {
+    let (mut h, _) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    h.app.st.run(Cmd::MeshRelax);
+    assert!(h.app.st.doc.in_preview());
+    assert!(!h.app.st.mm.preview_log.is_empty());
+    h.app.st.do_pending(crate::app::PendingAfterPrompt::New);
+    let mm = &h.app.st.mm;
+    assert!(mm.preview_log.is_empty() && mm.preview_note.is_none());
+    assert!(mm.preview_sel.is_none() && mm.last.is_none());
+}
+
+/// Merge at Center is direct, and its hint says so (not "Esc discards").
+#[test]
+fn merge_at_center_does_not_claim_to_be_a_preview() {
+    use crate::meshmode::MeshTool;
+    assert!(!MeshTool::MergeAtCenter.hint().contains("preview"));
+    assert!(MeshTool::MergeAtCenter.hint().contains("Undo"));
+    assert!(MeshTool::LoopCleanup.hint().contains("preview"));
+}
+
+/// Slides, Target Merge and Merge at Center are the edit themselves: no
+/// preview, no bar.
+#[test]
+fn direct_mesh_tools_open_no_preview() {
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    h.app.st.mm.tool = crate::meshmode::MeshTool::EdgeSlide;
+    h.app.st.mm.params.eslide_factor = 0.3;
+    h.app.st.mesh_params_changed();
+    assert!(has_edits(&h, b));
+    assert!(!h.app.st.doc.in_preview());
+    for t in [
+        crate::meshmode::MeshTool::VertexSlide,
+        crate::meshmode::MeshTool::EdgeSlide,
+        crate::meshmode::MeshTool::TargetMerge,
+        crate::meshmode::MeshTool::MergeAtCenter,
+        crate::meshmode::MeshTool::Select,
+    ] {
+        assert!(!t.previews(), "{t:?}");
+    }
+}
+
 #[test]
 fn undo_and_redo_work_across_modes() {
     let (mut h, b) = mesh_harness(false);
@@ -1304,6 +1459,7 @@ fn undo_and_redo_work_across_modes() {
     h.app.st.mesh_params_changed();
     let more = h.app.st.doc.scene.as_ref().unwrap().mesh_edit(b).unwrap();
     assert_ne!(*more, *edited, "the new value took effect");
+    apply(&mut h);
     // Back to CAD, undo there: the mesh edit (one step) is gone.
     h.key(Key::M, Modifiers::NONE);
     h.key(Key::Z, Modifiers::COMMAND);
@@ -1330,6 +1486,7 @@ fn a_mesh_edit_survives_save_and_open() {
     select_loop(&mut h);
     h.app.st.run(Cmd::MeshRelax);
     assert!(has_edits(&h, b));
+    apply(&mut h);
     let before = h.app.st.doc.scene.as_ref().unwrap().mesh_edit(b).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("edited.ntopo");
@@ -1467,6 +1624,9 @@ fn a_refused_run_leaves_the_previous_edit_alone() {
     select_loop(&mut h);
     h.app.st.mm.params.relax_iterations = 3;
     h.app.st.run(Cmd::MeshRelax);
+    // The preview stays open: its live values are what the refused run
+    // must end.
+    assert!(h.app.st.doc.in_preview());
     let edited = mesh_of(&h, b).unwrap();
     let rev = h.app.st.doc.revision;
     // One edge: both its vertices are run ends, so Relax refuses.
@@ -1498,19 +1658,24 @@ fn a_refused_run_leaves_the_previous_edit_alone() {
         "no undo step added or rewritten"
     );
     assert_eq!(h.app.st.sel.edges, one, "the selection stays");
+    apply(&mut h);
+    assert_eq!(*mesh_of(&h, b).unwrap(), *edited);
     h.app.st.run(Cmd::Undo);
     assert!(!has_edits(&h, b), "the first edit is still one undo step");
 }
 
 /// Save and autosave store the camera; that is not an edit, so a value
 /// change afterwards still redoes the last edit as the same single step.
+/// (Edge Slide: a direct tool, whose factor stays live after the edit.)
 #[test]
 fn saving_keeps_the_last_mesh_edit_adjustable() {
     let (mut h, b) = mesh_harness(false);
     enter_mesh(&mut h);
     select_loop(&mut h);
-    h.app.st.mm.params.relax_iterations = 3;
-    h.app.st.run(Cmd::MeshRelax);
+    h.app.st.mm.tool = crate::meshmode::MeshTool::EdgeSlide;
+    h.app.st.mm.params.eslide_factor = 0.2;
+    h.app.st.mesh_params_changed();
+    assert!(!h.app.st.doc.in_preview(), "a slide is applied at once");
     let edited = mesh_of(&h, b).unwrap();
     let dir = tempfile::tempdir().unwrap();
     h.app.st.doc.path = Some(dir.path().join("cam.ntopo"));
@@ -1521,7 +1686,7 @@ fn saving_keeps_the_last_mesh_edit_adjustable() {
     });
     h.app.st.save(false);
     assert!(!h.app.st.doc.is_dirty(), "saved");
-    h.app.st.mm.params.relax_iterations = 25;
+    h.app.st.mm.params.eslide_factor = 0.4;
     h.app.st.mesh_params_changed();
     let more = mesh_of(&h, b).unwrap();
     assert_ne!(*more, *edited, "the new value took effect");
@@ -1610,6 +1775,7 @@ fn a_value_change_after_an_unchanged_edit_makes_its_own_step() {
     select_loop(&mut h);
     h.app.st.mm.params.relax_iterations = 3;
     h.app.st.run(Cmd::MeshRelax);
+    apply(&mut h);
     let relaxed = mesh_of(&h, b).unwrap();
     h.app.st.mm.params.eslide_factor = 0.0;
     h.app.st.mm.tool = crate::meshmode::MeshTool::EdgeSlide;
@@ -1671,6 +1837,7 @@ fn merge_by_distance_with_nothing_to_merge_keeps_the_edit_before_it() {
     h.app.st.mesh_params_changed();
     let merged = mesh_of(&h, b).unwrap();
     assert!(merged.positions.len() < first.positions.len(), "merged now");
+    apply(&mut h);
     h.app.st.run(Cmd::Undo);
     assert_eq!(*mesh_of(&h, b).unwrap(), *first, "one undo: the first edit");
     h.app.st.run(Cmd::Undo);
@@ -1939,6 +2106,7 @@ fn undo_during_a_slide_drag_cancels_it() {
     select_loop(&mut h);
     h.app.st.mm.params.relax_iterations = 3;
     h.app.st.run(Cmd::MeshRelax);
+    apply(&mut h);
     let relaxed = mesh_of(&h, b).unwrap();
     h.app
         .st
@@ -2008,6 +2176,7 @@ fn locked_objects_are_not_edited_in_mesh_mode() {
     h.app.st.mm.params.relax_iterations = 3;
     h.app.st.run(Cmd::MeshRelax);
     assert!(has_edits(&h, b));
+    apply(&mut h);
     let before = mesh_of(&h, b).unwrap();
     // Lock the object while its loop is still selected.
     select_loop(&mut h);
@@ -2082,9 +2251,13 @@ fn mesh_edits_are_in_the_report_steps() {
     h.app.st.mm.params.relax_iterations = 3;
     h.app.st.run(Cmd::MeshRelax);
     assert!(has_edits(&h, b));
-    // A live value change amends the same edit: still one step.
+    // A live value change amends the same edit: still one step, logged
+    // when the preview is applied.
     h.app.st.mm.params.relax_iterations = 10;
     h.app.st.mesh_params_changed();
+    let v: serde_json::Value = serde_json::from_str(&h.app.st.session.steps_json()).unwrap();
+    assert_eq!(v["mesh_edits"], 0, "not applied yet");
+    apply(&mut h);
     let v: serde_json::Value = serde_json::from_str(&h.app.st.session.steps_json()).unwrap();
     let mesh: Vec<&serde_json::Value> = v["session"]
         .as_array()

@@ -646,8 +646,10 @@ tool, then exit isolate.
 
 ### 5.10 Preview, then Apply
 The app never changes the mesh on its own, and nothing is written until the
-user applies it. This is CAD editing; mesh editing (§9.5) is destructive by
-design and has no preview: its edits apply at once, each one undo step.
+user applies it. This is CAD editing. Mesh editing (§9.5) is destructive by
+design; its tools with values use the same preview and bar (§9.5.14), and
+its direct tools (slides, Target Merge, Merge at Center) apply at once,
+each one undo step.
 - Every op that changes the output mesh (tools, edge edits, rule changes,
   auto-fill / link / symmetry toggles, paste) opens a **preview**: the
   viewport shows the result, and an Apply bar over the viewport says
@@ -1219,7 +1221,9 @@ installs or runs anything; it only links to the release page.
 
 The rule stage (§4–§7) is procedural and stays editable. Mesh mode is a
 separate, **destructive** editing mode that works directly on the finished
-mesh: vertices may leave the CAD surface, and every edit applies at once.
+mesh: vertices may leave the CAD surface, and edits change the mesh itself
+(the direct tools at once, the tools with values after their preview is
+applied, §9.5.14).
 Design decision: **bake, then edit**. Mesh edits apply to the baked mesh,
 never back to rules; while a body has mesh edits its rules are locked.
 
@@ -1754,10 +1758,13 @@ its quads concave is refused.
   mode has its own tool panel and its own vertex/edge/face selection; CAD
   tools (and the Preview, Auto-fill, Link and Symmetry toggles) are not
   available in mesh mode, mesh tools not in CAD mode (a toast says so).
-  Switching is refused while a CAD preview is open (§5.10).
+  Switching either way is refused while a preview is open (§5.10). The
+  History panel's rule and edit actions are CAD editing too and are refused
+  in mesh mode.
 - **Entry warning**: the first switch to mesh mode in a session shows one
   dialog: mesh editing is destructive (vertices may leave the CAD surface;
-  edits apply at once, no preview, no confirmation, only Undo; an object
+  slides and merges apply at once, with only Undo, and tools with values
+  show a preview first; an object
   with mesh edits can't be edited in CAD mode until its mesh edits are
   discarded). "Don't show this again" turns it off for good (stored in the
   preferences, where "Warn before switching to mesh editing" turns it back
@@ -1767,16 +1774,31 @@ its quads concave is refused.
   selection is drawn in it, the viewport says "Mesh editing" under the
   projection label, and a badge in the bottom-left corner reads
   "Destructive editing · off the CAD surface".
-- **No prompts**: no confirmation and no preview/Apply step. Every edit is
-  one undo step. Relax, Space, Merge by Distance, Loop Cleanup, Resample and
-  Decimate run on the selection as soon as they are picked; Vertex Slide
-  and Edge Slide follow a drag in the viewport; Target Merge takes two
-  clicks. **Live values**: changing a value in the tool panel redoes the
+- **Preview for tools with values**: Relax, Space, Merge by Distance, Loop
+  Cleanup, Resample and Decimate run on the selection as soon as they are
+  picked and show the result as a preview (§5.10), with the same bar as CAD
+  editing: "Preview", the tool and what it did, **Compare**, **Discard**,
+  **Apply**. Changing a value in the tool panel updates the preview.
+  **Apply** (button or Enter) keeps it as one undo step; after that the
+  values no longer change it. A run that changes nothing opens no preview
+  and says what it found in a toast, leaving the selection as it was.
+  **Discard** (button, Esc after a pending slide drag or Target Merge pick,
+  or Undo) puts the mesh and the selection back as they were, with no undo
+  step. Edits made while the bar is open
+  (another tool, a slide) join the same preview. Save, export, Send to
+  Blender, autosave, "Discard mesh edits" and leaving mesh mode wait for
+  the preview. The problem report logs a previewed edit when it is
+  applied.
+- **Direct tools**: Vertex Slide and Edge Slide follow a drag in the
+  viewport, Target Merge takes two clicks, Merge at Center runs when
+  picked. They are the edit itself: no preview and no confirmation, one
+  undo step each. **Live values** (Edge Slide's factor, Vertex Slide's):
+  changing a value in the tool panel redoes the
   last edit from the mesh it started on, while that edit is still the
   latest change (the undo step is replaced, so it stays one step). Storing
   the camera (save, autosave) is not a change. An edit that changed
   nothing has no step of its own, so its redo with a new value makes one
-  (it never rewrites the step before it). "Apply … again" runs the tool
+  (it never rewrites the step before it). "Run … again" runs the tool
   once more as a new step. A slide drag ends when undo or redo changes
   the document while it runs; moving on does nothing until a new drag.
 - **Tool panel** (sections as the mockup): Select (Loop, Shortest Path),
@@ -1795,8 +1817,8 @@ its quads concave is refused.
   `Shift+C`, Resample `Alt+R`, Decimate `Shift+D`; Discard mesh edits and
   Select shortest path from the palette. Esc ends a slide drag (the slide
   so far stays, as one undo step that Undo reverts), then cancels a first
-  Target Merge pick, then the tool; with nothing of those, it exits
-  isolate as in CAD mode.
+  Target Merge pick, then discards an open preview, then leaves the tool;
+  with nothing of those, it exits isolate as in CAD mode.
 - A mesh edit, undo or redo that changes a body's mesh drops that body's
   mesh-mode selection (its indices no longer fit); a mesh tool's own edit
   carries the selection over (the run it worked on, or the merged vertex).

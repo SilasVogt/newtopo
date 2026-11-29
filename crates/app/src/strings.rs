@@ -367,7 +367,7 @@ pub const MESH_DLG_BODY: &str =
     "Mesh editing works directly on the finished mesh. It is destructive:";
 pub const MESH_DLG_POINT_1: &str = "Vertices no longer have to stay on the CAD surface.";
 pub const MESH_DLG_POINT_2: &str =
-    "Edits apply at once. There is no preview and no confirmation, only Undo.";
+    "Slides and merges apply at once, with only Undo. Tools with values show a preview first.";
 pub const MESH_DLG_POINT_3: &str =
     "An object with mesh edits can't be edited in CAD mode until you discard its mesh edits.";
 pub const MESH_DLG_DONT_SHOW: &str = "Don't show this again";
@@ -394,6 +394,8 @@ pub const TOAST_MESH_SLIDE_NOTHING: &str = "Nothing can slide here: a corner sta
 pub const MESH_PROTECT_CORNERS: &str = "Protect corners";
 pub const MESH_PROTECT_CORNERS_TIP: &str =
     "Refuse to merge away a corner of the object (where CAD or hard edges end or meet)";
+pub const MESH_PREVIEW_NOTE: &str =
+    "The result is a preview: values update it, Apply keeps it, Discard drops it.";
 pub const MESH_LIVE_NOTE: &str =
     "Changing a value redoes the last edit with it (still one undo step).";
 pub const HINT_MESH_SELECT: &str = "Alt-click an edge for its loop, Ctrl+Alt-click for its ring · Ctrl-click for the shortest path · Shift-click adds or removes · values update live";
@@ -403,8 +405,11 @@ pub const HINT_MESH_EDGE_SLIDE: &str =
     "Edge Slide: drag in the viewport to slide the selected edge loop to either side";
 pub const HINT_MESH_TARGET_MERGE: &str =
     "Target Merge: click a vertex, then the vertex it merges into";
+pub const TOAST_MESH_HISTORY_CAD: &str =
+    "Rules and edits belong to CAD editing. Switch to CAD editing (M) to change them.";
+pub const HINT_MESH_DIRECT: &str = "Applied to the selection at once · Undo reverts it";
 pub const HINT_MESH_RUN: &str =
-    "Applied to the selection · change a value to redo it with that value";
+    "Shown as a preview · change a value to update it · Enter applies, Esc discards";
 pub const TOAST_MESH_NO_SCENE: &str =
     "Open or import a model first: mesh editing works on its mesh.";
 pub const TOAST_MESH_CAD_ONLY: &str = "is a CAD tool. Switch to CAD editing (M) to use it.";
