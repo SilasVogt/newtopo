@@ -620,6 +620,8 @@ fn computing(a: &mut App, ran: std::time::Duration) {
     a.st.view.camera.pitch = 0.35;
     a.st.activate_tool(Tool::Connect);
     a.st.sel.faces.insert((b, FaceId(0)));
+    // The view is built before the computation holds the kernel.
+    a.st.ensure_view_data();
     a.st.compute.sync = false;
     let op = Op::Connect {
         patches: PatchSel {

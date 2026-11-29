@@ -1090,7 +1090,9 @@ impl AppState {
                     None => {}
                 }
             });
-            if ok {
+            // While a computation runs the confirmed ops would be refused:
+            // the dialog stays until they can run.
+            if ok && !self.refuse_if_busy() {
                 self.ui.confirm = None;
                 let ops: Vec<Op> = c.ops.into_iter().map(with_confirmed).collect();
                 if ops.len() == 1 {

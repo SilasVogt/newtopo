@@ -60,6 +60,9 @@ pub struct DocState {
     pub path: Option<PathBuf>,
     /// Bumped on every change; view caches compare against it.
     pub revision: u64,
+    /// Bumped whenever the scene is replaced (new, open, close): a
+    /// computation started on another scene drops its result.
+    pub generation: u64,
     saved_revision: u64,
     /// The document had no unsaved changes when the open preview began, so
     /// discarding the preview leaves it clean again.
@@ -128,6 +131,7 @@ impl DocState {
     /// Replace the scene (new, opened or first import).
     pub fn set_scene(&mut self, scene: Scene, path: Option<PathBuf>) {
         self.scene = Some(scene);
+        self.generation += 1;
         self.path = path;
         self.bump();
         self.saved_revision = self.revision;
@@ -135,6 +139,7 @@ impl DocState {
 
     pub fn close(&mut self) {
         self.scene = None;
+        self.generation += 1;
         self.path = None;
         self.bump();
         self.saved_revision = self.revision;
@@ -147,6 +152,7 @@ impl DocState {
                 make_kernel().ok_or_else(|| crate::strings::TOAST_KERNEL_MISSING.to_string())?;
             let scene = guard(|| Scene::new(kernel))?;
             self.scene = Some(scene);
+            self.generation += 1;
             self.path = None;
             self.bump();
             // A brand-new scene counts as modified once something is added.

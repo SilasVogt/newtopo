@@ -337,6 +337,9 @@ pub struct MeshState {
     pub preview_note: Option<String>,
     /// The selection when the preview opened; Discard puts it back.
     pub preview_sel: Option<Selection>,
+    /// The tool values that computed what is shown (a cancelled redo with
+    /// new values puts the panel back to them).
+    pub shown_params: Option<MeshParams>,
     /// Tools whose edits the open preview holds: the problem report logs
     /// them when the preview is applied (a discarded edit never happened).
     pub preview_log: Vec<&'static str>,
@@ -438,6 +441,11 @@ impl AppState {
     /// edit) loses its mesh-mode selection, whose indices no longer fit.
     pub fn ensure_meshes(&mut self) {
         if self.mm.meshes_rev == Some(self.doc.revision) {
+            return;
+        }
+        // Baking evaluates, which asks the CAD kernel (SPEC §5.12); the
+        // document can't change meanwhile, so this is only a later bake.
+        if self.compute.kernel_busy() && self.mm.meshes_rev.is_some() {
             return;
         }
         self.mm.meshes_rev = Some(self.doc.revision);
@@ -1324,15 +1332,28 @@ impl AppState {
             return;
         }
         let job_op = op.clone();
+        let job_params = params.clone();
         self.start_compute(
             op.tool.title(),
-            move |s: &mut Scene| mesh_work(&job_op, &params, amend, Some(s), panics),
-            move |st, out| {
-                // Cancelled or failed as a whole: nothing was stored, and
-                // the last edit's live values still fit what is shown.
-                if let Ok((_, w)) = out {
+            move |s: &mut Scene| mesh_work(&job_op, &job_params, amend, Some(s), panics),
+            move |st, out| match out {
+                Ok((_, w)) => {
                     let _action = crate::report::crash::action(label);
+                    st.mm.shown_params = Some(params);
                     st.mesh_finish(op, amend, new_run, opens, w);
+                }
+                // Cancelled or failed as a whole: nothing was stored.
+                Err(_) if new_run => {
+                    // The live values now belonged to this run, which made
+                    // nothing to adjust (as after a refused new run).
+                    st.mm.last = None;
+                }
+                Err(_) => {
+                    // A redo with new values: the panel goes back to the
+                    // values of what is shown, so Apply keeps what it says.
+                    if let Some(p) = st.mm.shown_params.clone() {
+                        st.mm.params = p;
+                    }
                 }
             },
         );
@@ -1772,6 +1793,7 @@ impl AppState {
     /// last edit's live values carries over to the next one.
     pub fn forget_mesh_edit_state(&mut self) {
         self.mm.last = None;
+        self.mm.shown_params = None;
         self.mm.slide = None;
         self.mm.merge_from = None;
         self.mm.preview_note = None;

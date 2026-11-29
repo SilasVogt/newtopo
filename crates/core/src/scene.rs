@@ -551,11 +551,17 @@ impl Scene {
         let mark = self.preview.take()?;
         let current = std::mem::replace(&mut self.doc, mark.doc.clone());
         let coalesce = self.coalesce.take();
+        // The previewed document's evaluations stay: `f` evaluating the
+        // base would otherwise leave the scene to evaluate the preview
+        // again on its next read (the evaluation caches keep the work).
+        let evals = self.evals.clone();
         // Put the preview back even if `f` panics (callers catch panics).
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.doc = current;
         self.coalesce = coalesce;
         self.preview = Some(mark);
+        self.evals = evals;
+        self.stashed = None;
         match r {
             Ok(r) => Some(r),
             Err(e) => std::panic::resume_unwind(e),

@@ -819,11 +819,20 @@ fn refused_op_leaves_no_preview_open() {
 
 /// A real scene (mock kernel): a box with a 4 × 4 grid on every face.
 fn mesh_harness(warning: bool) -> (Harness, BodyId) {
+    mesh_harness_on(
+        warning,
+        std::sync::Arc::new(newtopo_kernel::mock::MockKernel::new()),
+    )
+}
+
+fn mesh_harness_on(
+    warning: bool,
+    k: std::sync::Arc<dyn newtopo_kernel::CadKernel>,
+) -> (Harness, BodyId) {
     use newtopo_core::Op;
     use newtopo_core::ops::PatchSel;
     let mut h = Harness::new(false);
     h.app.st.prefs.mesh_warning = warning;
-    let k = std::sync::Arc::new(newtopo_kernel::mock::MockKernel::new());
     let mut s = newtopo_core::scene::Scene::new(k);
     let body = newtopo_kernel::mock::MockBody::make_box(glam::DVec3::new(40.0, 30.0, 20.0));
     let b = s
@@ -2926,4 +2935,288 @@ fn the_view_is_not_rebuilt_while_computing() {
     frames_until_done(&mut h);
     h.frames(1);
     assert_ne!(h.app.st.vd_rev, rev, "rebuilt once it ended");
+}
+
+/// A mock kernel that counts calls made while it is "held" by a running
+/// computation from any thread but the computation's own: with the real
+/// kernel (one call at a time) such a call would wait for it.
+struct HeldKernel {
+    inner: newtopo_kernel::mock::MockKernel,
+    held: std::sync::atomic::AtomicBool,
+    outside: std::sync::atomic::AtomicUsize,
+}
+
+impl HeldKernel {
+    fn note(&self) {
+        use std::sync::atomic::Ordering;
+        if self.held.load(Ordering::Relaxed) && std::thread::current().name() != Some("compute") {
+            self.outside.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl newtopo_kernel::CadKernel for HeldKernel {
+    fn name(&self) -> String {
+        self.inner.name()
+    }
+    fn load_brep(&self, bytes: &[u8]) -> newtopo_kernel::KResult<BodyId> {
+        self.note();
+        self.inner.load_brep(bytes)
+    }
+    fn save_brep(&self, body: BodyId) -> newtopo_kernel::KResult<Vec<u8>> {
+        self.note();
+        self.inner.save_brep(body)
+    }
+    fn unload(&self, body: BodyId) {
+        self.note();
+        self.inner.unload(body)
+    }
+    fn topology(&self, body: BodyId) -> newtopo_kernel::KResult<newtopo_kernel::BodyTopology> {
+        self.note();
+        self.inner.topology(body)
+    }
+    fn face_eval(
+        &self,
+        body: BodyId,
+        face: FaceId,
+        uv: &[glam::DVec2],
+    ) -> newtopo_kernel::KResult<Vec<newtopo_kernel::SurfEval>> {
+        self.note();
+        self.inner.face_eval(body, face, uv)
+    }
+    fn face_classify_uv(
+        &self,
+        body: BodyId,
+        face: FaceId,
+        uv: &[glam::DVec2],
+    ) -> newtopo_kernel::KResult<Vec<newtopo_kernel::UvClass>> {
+        self.note();
+        self.inner.face_classify_uv(body, face, uv)
+    }
+    fn edge_eval(
+        &self,
+        body: BodyId,
+        edge: newtopo_kernel::EdgeId,
+        t: &[f64],
+    ) -> newtopo_kernel::KResult<Vec<glam::DVec3>> {
+        self.note();
+        self.inner.edge_eval(body, edge, t)
+    }
+    fn edge_pcurve_eval(
+        &self,
+        body: BodyId,
+        edge: newtopo_kernel::EdgeId,
+        face: FaceId,
+        reversed: bool,
+        t: &[f64],
+    ) -> newtopo_kernel::KResult<Vec<glam::DVec2>> {
+        self.note();
+        self.inner.edge_pcurve_eval(body, edge, face, reversed, t)
+    }
+    fn project_to_face(
+        &self,
+        body: BodyId,
+        face: FaceId,
+        p: &[glam::DVec3],
+    ) -> newtopo_kernel::KResult<Vec<Option<(glam::DVec2, glam::DVec3)>>> {
+        self.note();
+        self.inner.project_to_face(body, face, p)
+    }
+    fn project_to_edge(
+        &self,
+        body: BodyId,
+        edge: newtopo_kernel::EdgeId,
+        p: &[glam::DVec3],
+    ) -> newtopo_kernel::KResult<Vec<Option<f64>>> {
+        self.note();
+        self.inner.project_to_edge(body, edge, p)
+    }
+    fn tessellate(
+        &self,
+        body: BodyId,
+        face: FaceId,
+        tol: f64,
+    ) -> newtopo_kernel::KResult<newtopo_kernel::FaceMesh> {
+        self.note();
+        self.inner.tessellate(body, face, tol)
+    }
+}
+
+/// While a computation holds the CAD kernel, the frame loop calls neither
+/// the kernel nor evaluation, even with the Statistics and History panels
+/// showing and the scene not evaluated for its document: they show what
+/// they last read.
+#[test]
+fn panels_do_not_evaluate_while_a_computation_holds_the_kernel() {
+    use std::sync::atomic::Ordering;
+    let k = std::sync::Arc::new(HeldKernel {
+        inner: newtopo_kernel::mock::MockKernel::new(),
+        held: Default::default(),
+        outside: Default::default(),
+    });
+    let (mut h, b) = mesh_harness_on(false, k.clone());
+    h.frames(2);
+    let stats = h.app.st.compute.reads.stats;
+    assert!(stats.is_some(), "the Statistics panel read the output");
+    // The open scene needs evaluating: a document swapped in without
+    // evaluation (as a Compare build used to leave it).
+    assert!(h.app.st.doc.scene.as_mut().unwrap().undo());
+    assert!(!h.app.st.doc.scene.as_ref().unwrap().is_evaluated());
+    let hold = hold_next_compute(&mut h);
+    h.app
+        .st
+        .start_compute("Test", |_s: &mut newtopo_core::Scene| (), |_, _| {});
+    assert!(h.app.st.compute.busy());
+    k.held.store(true, Ordering::Relaxed);
+    h.frames(3);
+    h.app
+        .st
+        .ui
+        .dock_actions
+        .push(crate::app::DockAction::Focus(crate::app::Tab::History));
+    h.frames(3);
+    h.app
+        .st
+        .ui
+        .dock_actions
+        .push(crate::app::DockAction::Focus(crate::app::Tab::Stats));
+    h.frames(3);
+    assert_eq!(
+        k.outside.load(Ordering::Relaxed),
+        0,
+        "no kernel call from the UI thread while held"
+    );
+    assert_eq!(h.app.st.compute.reads.stats, stats, "the last numbers");
+    // Proof that the guard matters: reading the statistics now would
+    // evaluate and call the kernel.
+    let _ = h.app.st.doc.scene.as_mut().unwrap().stats();
+    assert!(k.outside.load(Ordering::Relaxed) > 0);
+    k.held.store(false, Ordering::Relaxed);
+    h.app.st.cancel_compute();
+    release(&hold);
+    frames_until_done(&mut h);
+    let _ = b;
+}
+
+/// A cancelled Collapse keeps the selected edges (they leave the
+/// selection only once the Collapse is accepted).
+#[test]
+fn a_cancelled_collapse_keeps_the_selection() {
+    let (mut h, _) = mesh_harness(false);
+    h.key(Key::Num2, Modifiers::NONE);
+    let e = h
+        .app
+        .st
+        .vd
+        .edges
+        .iter()
+        .find_map(|e| match &e.sel {
+            Some(s @ crate::selection::EdgeSel::Key(..)) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("a generated edge");
+    h.app.st.sel.edges.insert(e.clone());
+    let hold = hold_next_compute(&mut h);
+    h.app.st.collapse_selected();
+    assert!(h.app.st.compute.busy());
+    assert!(h.app.st.sel.edges.contains(&e), "kept while it computes");
+    h.key(Key::Escape, Modifiers::NONE);
+    release(&hold);
+    frames_until_done(&mut h);
+    assert!(h.app.st.sel.edges.contains(&e), "kept after the cancel");
+}
+
+/// A panic in the Iso preview's worker reaches the problem report, named;
+/// a cancelled preview says nothing.
+#[test]
+fn a_failed_iso_preview_is_reported() {
+    let mut h = Harness::new(false);
+    h.app.st.compute.sync = false;
+    let job = crate::compute::ViewJob::<u32>::start(false, "Iso preview", || {
+        panic!("test: the iso walk failed")
+    })
+    .err()
+    .unwrap();
+    let t0 = std::time::Instant::now();
+    let r = loop {
+        if let Some(r) = job.poll() {
+            break r;
+        }
+        assert!(t0.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    };
+    assert!(r.is_none());
+    h.frames(2);
+    let d = h.app.st.ui.report.as_ref().expect("the report is offered");
+    let f = d.contents.failure.as_ref().unwrap();
+    assert_eq!(f.context.as_deref(), Some("Iso preview"));
+    assert_eq!(f.thread, "view-compute");
+    assert!(f.message.contains("the iso walk failed"));
+    // A cancelled one is silent.
+    h.app.st.ui.report = None;
+    let job = crate::compute::ViewJob::<u32>::start(false, "Iso preview", || {
+        loop {
+            newtopo_core::cancel::check();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    })
+    .err()
+    .unwrap();
+    drop(job);
+    h.frames(2);
+    assert!(h.app.st.ui.report.is_none());
+}
+
+/// A result that arrives after the scene was replaced is dropped.
+#[test]
+fn a_result_for_a_replaced_scene_is_dropped() {
+    let (mut h, _) = mesh_harness(false);
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 5));
+    // Replace the scene behind the computation's back (the app refuses
+    // New and Open meanwhile; this is the defence behind that).
+    let (h2, _) = mesh_harness(false);
+    let other = h2.app.st.doc.scene.as_ref().unwrap().fork();
+    drop(h2);
+    h.app.st.doc.set_scene(other, None);
+    let doc = h.app.st.doc.scene.as_ref().unwrap().doc_arc();
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+    let s = h.app.st.doc.scene.as_ref().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc_arc(), &doc), "not installed");
+    assert!(!s.in_preview());
+}
+
+/// A cancelled redo with new values puts the panel back to the values of
+/// the preview that is shown (so Apply keeps what the panel says), and a
+/// cancelled new run leaves no live values behind for the earlier edit.
+#[test]
+fn a_cancelled_value_change_restores_the_shown_values() {
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    h.app.st.mm.params.relax_iterations = 3;
+    h.app.st.run(Cmd::MeshRelax);
+    assert!(h.app.st.doc.in_preview());
+    let shown = mesh_of(&h, b);
+    let hold = hold_next_compute(&mut h);
+    h.app.st.mm.params.relax_iterations = 9;
+    h.app.st.mesh_params_changed();
+    assert!(h.app.st.compute.busy());
+    h.key(Key::Escape, Modifiers::NONE);
+    release(&hold);
+    frames_until_done(&mut h);
+    assert_eq!(h.app.st.mm.params.relax_iterations, 3, "the shown values");
+    assert_eq!(mesh_of(&h, b), shown, "the shown preview");
+    assert!(h.app.st.mm.last.is_some(), "its live values still apply");
+    // A new run, cancelled: nothing of the earlier edit's live values
+    // stays to be replayed by a later value change.
+    let hold = hold_next_compute(&mut h);
+    h.app.st.run(Cmd::MeshRelax);
+    assert!(h.app.st.compute.busy());
+    h.app.st.cancel_compute();
+    release(&hold);
+    frames_until_done(&mut h);
+    assert!(h.app.st.mm.last.is_none());
 }

@@ -73,6 +73,16 @@ fn a_cancelled_op_leaves_the_original_as_it_was() {
     s.apply(grid(0, 2, 2)).unwrap();
     let before = s.doc_arc();
     let out_before = s.output_of(b).unwrap().clone();
+    let stats = s.cache_stats(b);
+    // A run on a fork that is dropped (cancelled, superseded) does not
+    // touch the original's warm caches: the fork has its own copy, so its
+    // cache generations and evictions stay there.
+    let mut warm = s.fork();
+    warm.apply(grid(1, 6, 6)).unwrap();
+    warm.undo();
+    warm.output();
+    drop(warm);
+    assert_eq!(s.cache_stats(b), stats, "the original's cache as it was");
     let flag = Arc::new(AtomicBool::new(true));
     let mut f = s.fork();
     let r = cancel::run(flag, || f.apply(grid(1, 6, 6)));
@@ -121,4 +131,19 @@ fn is_evaluated_follows_the_document() {
     assert!(!s.is_evaluated(), "undo swaps the document only");
     s.output();
     assert!(s.is_evaluated());
+}
+
+#[test]
+fn reading_the_preview_base_keeps_the_preview_evaluated() {
+    let (mut s, b) = common::scene_with(MockBody::make_box(DVec3::splat(4.0)));
+    s.output_of(b);
+    s.begin_preview();
+    s.apply(grid(0, 3, 3)).unwrap();
+    assert!(s.is_evaluated());
+    let base = s.with_preview_base(|s| s.output_of(b).unwrap().polygons.len());
+    assert!(base.is_some());
+    assert!(
+        s.is_evaluated(),
+        "the previewed document's evaluation is still there"
+    );
 }

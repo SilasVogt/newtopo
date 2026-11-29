@@ -218,8 +218,6 @@ pub struct AppState {
     pub local: LocalOverrides,
     pub vd: ViewData,
     vd_key: Option<(u64, DisplayParams, bool)>,
-    /// A view was built (it may be out of date: see `vd_key`).
-    vd_built: bool,
     pub vd_rev: u64,
     /// The view of the document before the open preview, for the compare
     /// split: (document revision it was built at, data, render revision).
@@ -334,7 +332,6 @@ impl App {
             local: LocalOverrides::default(),
             vd: ViewData::default(),
             vd_key: None,
-            vd_built: false,
             vd_rev: newtopo_render::egui_viewport::next_revision(),
             before_vd: None,
             overlay: Arc::new(RenderScene::default()),
@@ -914,7 +911,7 @@ impl AppState {
         // Building the view asks the CAD kernel (Connect arrows), which a
         // running computation may hold for long (SPEC §5.12): a display
         // change shows once it ends. The document can't change meanwhile.
-        if self.vd_built && self.compute.kernel_busy() {
+        if self.compute.kernel_busy() {
             return;
         }
         if params.mesh {
@@ -938,7 +935,6 @@ impl AppState {
             self.toast(ToastKind::Warn, e);
         }
         self.vd_key = Some(key);
-        self.vd_built = true;
         self.vd_rev = newtopo_render::egui_viewport::next_revision();
         // Hover and weld-drag hold indices into the old tables.
         self.hover = None;
@@ -1588,6 +1584,10 @@ impl AppState {
 
     /// Validate every body's output (SPEC §4.6 step 8) and report.
     fn check_mesh(&mut self) {
+        // Validating evaluates, on this thread (SPEC §5.12).
+        if self.refuse_if_busy() {
+            return;
+        }
         let Some(scene) = self.doc.scene.as_mut() else {
             self.toast(ToastKind::Info, S::TOAST_NO_SCENE);
             return;

@@ -70,6 +70,8 @@ struct Running {
     handle: Option<std::thread::JoinHandle<()>>,
     done: Done,
     warned_long: bool,
+    /// [`crate::docstate::DocState::generation`] it started on.
+    generation: u64,
 }
 
 /// A cancelled worker that is still finishing.
@@ -92,6 +94,15 @@ pub enum Held {
     MeshParams,
 }
 
+/// What the panels last read from the evaluated scene, shown again while
+/// reading would have to evaluate ([`AppState::may_evaluate`]).
+#[derive(Clone, Debug, Default)]
+pub struct EvalReads {
+    pub stats: Option<newtopo_core::MeshStats>,
+    pub dormant: usize,
+    pub dormant_reasons: Vec<(u32, String)>,
+}
+
 /// What ran last, for the problem report.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LastRun {
@@ -106,29 +117,58 @@ pub struct LastRun {
 /// needed.
 pub struct ViewJob<T> {
     cancel: Arc<AtomicBool>,
-    rx: Receiver<Option<T>>,
+    rx: Receiver<ViewEnd<T>>,
+}
+
+/// How a [`ViewJob`] ended.
+enum ViewEnd<T> {
+    Done(T),
+    /// Cancelled (superseded): nothing to say.
+    Cancelled,
+    /// The engine panicked: the record for the problem report.
+    Failed(Failure),
+}
+
+fn panic_message(e: &(dyn Any + Send)) -> String {
+    e.downcast_ref::<String>()
+        .cloned()
+        .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_else(|| "engine error".into())
 }
 
 impl<T: Send + 'static> ViewJob<T> {
     /// Start `f` on a worker; with `sync` (tests), run it here and return
-    /// its value.
-    pub fn start(sync: bool, f: impl FnOnce() -> T + Send + 'static) -> Result<T, ViewJob<T>> {
+    /// its value. `label` names it in a problem report when it fails: a
+    /// failure is queued for the report dialog as an engine panic caught on
+    /// the UI thread is (a cancel stays silent).
+    pub fn start(
+        sync: bool,
+        label: &str,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, ViewJob<T>> {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
+        let context = label.to_string();
         let run = move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             newtopo_core::cancel::run(flag, f)
         })) {
-            Ok(Ok(v)) => Some(v),
-            Ok(Err(_)) => None,
-            Err(_) => {
-                log::warn!("a view computation failed");
-                None
+            Ok(Ok(v)) => ViewEnd::Done(v),
+            Ok(Err(_)) => ViewEnd::Cancelled,
+            Err(e) => {
+                let msg = panic_message(&*e);
+                let mut f = crate::report::crash::take_last()
+                    .unwrap_or_else(|| Failure::from_message(&msg));
+                f.context = Some(context);
+                ViewEnd::Failed(f)
             }
         };
         if sync {
             return match run() {
-                Some(v) => Ok(v),
-                None => {
+                ViewEnd::Done(v) => Ok(v),
+                end => {
+                    if let ViewEnd::Failed(f) = end {
+                        crate::report::crash::caught_failure(f);
+                    }
                     let (_, rx) = channel();
                     Err(ViewJob { cancel, rx })
                 }
@@ -148,10 +188,21 @@ impl<T: Send + 'static> ViewJob<T> {
     }
 
     /// `Some(value)` once it ended (`Some(None)`: it failed or was
-    /// cancelled), `None` while it runs.
+    /// cancelled), `None` while it runs. A failure is queued for the
+    /// problem report (call on the UI thread).
     pub fn poll(&self) -> Option<Option<T>> {
         match self.rx.try_recv() {
-            Ok(v) => Some(v),
+            Ok(ViewEnd::Done(v)) => Some(Some(v)),
+            Ok(ViewEnd::Cancelled) => Some(None),
+            Ok(ViewEnd::Failed(f)) => {
+                log::warn!(
+                    "{} failed: {}",
+                    f.context.as_deref().unwrap_or("view"),
+                    f.message
+                );
+                crate::report::crash::queue(f);
+                Some(None)
+            }
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(None),
         }
@@ -175,6 +226,8 @@ pub struct Compute {
     pub sync: bool,
     pub held: Option<Held>,
     pub last: Option<LastRun>,
+    /// See [`EvalReads`].
+    pub reads: EvalReads,
     /// When the last "still working" refusal toast was shown.
     last_refusal: Option<Instant>,
     /// Test hook: a started worker waits after its job while this is set
@@ -330,6 +383,7 @@ impl AppState {
             handle,
             done,
             warned_long: false,
+            generation: self.doc.generation,
         });
         if self.compute.sync {
             self.wait_compute();
@@ -404,6 +458,14 @@ impl AppState {
             let _ = h.join();
         }
         let secs = r.started.elapsed().as_secs_f64();
+        if r.generation != self.doc.generation {
+            // The scene it ran on was replaced meanwhile: its result is
+            // not for this one.
+            log::info!("dropped: {} (the scene was replaced)", r.label);
+            (r.done)(self, Err(Ended::Cancelled));
+            self.compute.held = None;
+            return;
+        }
         let out = match res.value {
             Ok(v) => {
                 log::info!("computed: {} ({secs:.2} s)", r.label);
@@ -481,6 +543,20 @@ impl AppState {
         );
         (r.done)(self, Err(Ended::Cancelled));
         true
+    }
+
+    /// Whether the UI thread may read what needs the scene evaluated
+    /// (statistics, dormant edits): not while the CAD kernel may be held
+    /// ([`Compute::kernel_busy`]) and reading would evaluate, which calls
+    /// the kernel and would wait for the computation. Readers then show
+    /// what they last read ([`EvalReads`]).
+    pub fn may_evaluate(&self) -> bool {
+        !self.compute.kernel_busy()
+            || self
+                .doc
+                .scene
+                .as_ref()
+                .is_none_or(|s| crate::docstate::guard(|| s.is_evaluated()).unwrap_or(false))
     }
 
     /// Refuse input that would change the document while a computation

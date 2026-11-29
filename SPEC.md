@@ -815,7 +815,10 @@ it.
   walk and the mesh tools' main loops) and throws its copy away at once:
   the document, the undo and redo history, an open preview and the
   selection are exactly as before, nothing of it is kept and no cache is
-  touched. A toast says "… cancelled. Nothing was changed." A computation
+  touched. A toast says "… cancelled. Nothing was changed." Cancelling a
+  mesh tool's recalculation with new values puts its panel back to the
+  values of the preview that is shown; cancelling a new run of it ends the
+  earlier edit's live values (as a refused run does). A computation
   that does not reach a check finishes in the background and its result
   is dropped.
 - **While it runs**, input that would change the document is refused with
@@ -832,21 +835,30 @@ it.
   one has not stopped yet, the UI thread makes no kernel calls: the Iso
   line and Cut's snapping under the pointer pause, a display change
   (wireframe, preview display, hiding, the compare view) shows once the
-  computation ends, autosave and a finished import wait until then, the
+  computation ends, the Statistics and History panels show what they
+  last read where reading would evaluate, the linked and symmetric faces'
+  tint pauses, autosave and a finished import wait until then, the
   report adds the open scene's copy only then (saving the report before
-  says so), and input that changes the document stays refused ("A
-  cancelled computation is still stopping"). The Iso preview's own worker
-  makes only short calls, so a new pointer position waits at most for one
-  of them.
+  says so), *Check output mesh* is refused, and input that changes the
+  document stays refused ("A cancelled computation is still stopping").
+  The Iso preview's own worker makes only short calls, so a new pointer
+  position waits at most for one of them.
+- Selection and tool state that follow an op (Collapse and Remove clear
+  the edges they took, Cut clears its path, Show ends a view-only hide)
+  change only once the op is accepted; a cancelled or refused op leaves
+  them. A confirmation dialog stays open while its ops would be refused.
+- A computation's result for a scene that was replaced meanwhile is
+  dropped.
 - An engine failure (panic) in a computation keeps the document as it was
-  and is reported like any caught engine panic (§5.11).
+  and is reported like any caught engine panic (§5.11); so is one in the
+  Iso preview's worker (a superseded preview is silent).
 - The problem report names the computation that was running when it was
   made, or the last long one and how it ended, and cancelled ops are in
   its steps (§5.11).
 - Opening a scene, importing (the new objects' first evaluation), Discard
   mesh edits, the direct mesh tools (slides, Target Merge, Merge at
-  Center), the compare view's "before" half and Check output mesh still
-  compute on the UI thread.
+  Center), the compare view's "before" half (when no computation runs) and
+  Check output mesh (likewise) still compute on the UI thread.
 
 ---
 

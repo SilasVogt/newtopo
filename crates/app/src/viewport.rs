@@ -979,6 +979,11 @@ impl AppState {
         if !(st.link || st.symmetry) || self.sel.faces.is_empty() {
             return out;
         }
+        // Matching faces asks the CAD kernel, which a running computation
+        // may hold for long (SPEC §5.12): no tint until it ends.
+        if self.compute.kernel_busy() {
+            return out;
+        }
         let sel = self.sel.faces.clone();
         let Some(scene) = self.doc.scene.as_mut() else {
             return out;

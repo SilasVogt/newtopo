@@ -764,13 +764,16 @@ impl AppState {
                 .map(|l| l.iter().map(|q| m.transform_point3(*q).as_vec3()).collect())
                 .collect()
         };
-        let pts = match crate::compute::ViewJob::start(self.compute.sync, move || to_world(job())) {
-            Ok(pts) => pts,
-            Err(j) => {
-                self.compute.iso = Some(j);
-                vec![]
-            }
-        };
+        let pts =
+            match crate::compute::ViewJob::start(self.compute.sync, "Iso preview", move || {
+                to_world(job())
+            }) {
+                Ok(pts) => pts,
+                Err(j) => {
+                    self.compute.iso = Some(j);
+                    vec![]
+                }
+            };
         Some(IsoPreview {
             body,
             face,
@@ -1005,9 +1008,10 @@ impl AppState {
             self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY);
             return;
         }
-        // One undo step for the whole selection.
-        self.apply_group(ops);
-        self.sel.edges.clear();
+        // One undo step for the whole selection; the collapsed edges leave
+        // the selection once it is accepted (a refused or cancelled
+        // Collapse keeps it).
+        self.apply_group_then(ops, false, |st, _| st.sel.edges.clear());
     }
 
     /// Delete in edge mode (SPEC §6.7, §6.10).
