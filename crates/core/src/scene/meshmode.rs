@@ -171,7 +171,7 @@ impl Scene {
         for (body, mesh) in changes {
             // Only bodies of the document (the loader refuses mesh entries
             // for any other body); the kernel cache may still hold a body
-            // whose import was undone.
+            // that a Replace on import took out of the document.
             let (Some(c), Some(_)) = (self.bodies.get(&body), self.doc.body(body)) else {
                 return Err(Refusal::new(format!("There is no object {}", body.0)));
             };
