@@ -2908,3 +2908,22 @@ fn a_failed_background_computation_keeps_the_document() {
     assert_eq!(f.context.as_deref(), Some("Surface Grid"));
     assert_eq!(f.thread, "compute");
 }
+
+/// No view rebuild (it asks the CAD kernel) while a computation runs, not
+/// even after the view was invalidated (theme, scale): the view as it was
+/// stays until the computation ends.
+#[test]
+fn the_view_is_not_rebuilt_while_computing() {
+    let (mut h, _) = mesh_harness(false);
+    let rev = h.app.st.vd_rev;
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 4));
+    h.app.st.invalidate_view();
+    h.frames(3);
+    assert_eq!(h.app.st.vd_rev, rev, "not rebuilt while computing");
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+    h.frames(1);
+    assert_ne!(h.app.st.vd_rev, rev, "rebuilt once it ended");
+}
