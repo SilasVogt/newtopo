@@ -118,6 +118,8 @@ pub struct LastRun {
 pub struct ViewJob<T> {
     cancel: Arc<AtomicBool>,
     rx: Receiver<ViewEnd<T>>,
+    /// True while its worker runs (it may be inside a kernel call).
+    alive: Arc<AtomicBool>,
 }
 
 /// How a [`ViewJob`] ended.
@@ -170,21 +172,32 @@ impl<T: Send + 'static> ViewJob<T> {
                         crate::report::crash::caught_failure(f);
                     }
                     let (_, rx) = channel();
-                    Err(ViewJob { cancel, rx })
+                    let alive = Arc::new(AtomicBool::new(false));
+                    Err(ViewJob { cancel, rx, alive })
                 }
             };
         }
         let (tx, rx) = channel();
+        let alive = Arc::new(AtomicBool::new(true));
+        let alive2 = alive.clone();
         let spawned = std::thread::Builder::new()
             .name("view-compute".into())
             .stack_size(32 << 20)
             .spawn(move || {
-                let _ = tx.send(run());
+                let r = run();
+                alive2.store(false, Ordering::Relaxed);
+                let _ = tx.send(r);
             });
         if let Err(e) = spawned {
             log::warn!("could not start a worker thread: {e}");
+            alive.store(false, Ordering::Relaxed);
         }
-        Err(ViewJob { cancel, rx })
+        Err(ViewJob { cancel, rx, alive })
+    }
+
+    /// Its worker still runs.
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
     }
 
     /// `Some(value)` once it ended (`Some(None)`: it failed or was
@@ -220,6 +233,12 @@ pub struct Compute {
     running: Option<Running>,
     /// The hovered iso line being computed.
     pub iso: Option<ViewJob<Vec<Vec<glam::Vec3>>>>,
+    /// Superseded view workers that have not stopped yet (see
+    /// [`Compute::view_busy`]).
+    view_stopping: Vec<Arc<AtomicBool>>,
+    /// A hover preview was skipped because the kernel was held: build it
+    /// once the kernel is free (the pointer may not move again).
+    pub hover_refresh: bool,
     stopping: Vec<Stopping>,
     /// Finish every computation inside the call that starts it (tests and
     /// screenshot runs).
@@ -255,6 +274,24 @@ impl Compute {
     /// nothing.
     pub fn kernel_busy(&self) -> bool {
         self.running.is_some() || self.stopping.iter().any(|s| !s.handle.is_finished())
+    }
+
+    /// A view worker (the hovered iso line, or one it replaced) still
+    /// runs and may be inside a kernel call: the next hover preview, which
+    /// calls the kernel on the UI thread first, waits for it.
+    pub fn view_busy(&self) -> bool {
+        self.iso.as_ref().is_some_and(|j| j.alive())
+            || self.view_stopping.iter().any(|a| a.load(Ordering::Relaxed))
+    }
+
+    /// Drop the hovered iso line's job (cancelling it), keeping track of
+    /// its worker until it stops.
+    pub fn drop_iso(&mut self) {
+        if let Some(j) = self.iso.take()
+            && j.alive()
+        {
+            self.view_stopping.push(j.alive.clone());
+        }
     }
 
     /// Screenshots: make the running computation look as if it started
@@ -406,6 +443,22 @@ impl AppState {
     /// Once a frame: finish a computation that ended, keep the window
     /// drawing while one runs, and log cancelled workers that hang on.
     pub fn poll_compute(&mut self, ctx: &egui::Context) {
+        self.poll_running(ctx);
+        self.compute
+            .view_stopping
+            .retain(|a| a.load(Ordering::Relaxed));
+        if self.compute.kernel_busy() || self.compute.view_busy() {
+            // Nothing else may wake an idle window when a cancelled worker
+            // stops: keep looking (work waits for the kernel meanwhile).
+            if self.compute.running.is_none() {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        } else if std::mem::take(&mut self.compute.hover_refresh) {
+            self.on_hover_changed();
+        }
+    }
+
+    fn poll_running(&mut self, ctx: &egui::Context) {
         self.compute.stopping.retain_mut(|s| {
             if s.handle.is_finished() {
                 return false;
@@ -506,8 +559,10 @@ impl AppState {
     }
 
     fn note_last(&mut self, label: &str, outcome: &'static str, secs: f64) {
-        // Only what the user could have seen running is worth a report line.
-        if secs >= SHOW_AFTER.as_secs_f64() || outcome != "finished" {
+        // Only what the user could have seen running is worth a report
+        // line, however it ended (a short cancel or failure does not
+        // replace a long run; a failure has its own report).
+        if secs >= SHOW_AFTER.as_secs_f64() {
             self.compute.last = Some(LastRun {
                 label: label.to_string(),
                 outcome,

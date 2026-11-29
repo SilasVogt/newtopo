@@ -46,6 +46,9 @@ pub struct ReportDialog {
     /// The open scene's title, for `model/<title>.ntopo`.
     scene_title: Option<String>,
     scene: SceneCopy,
+    /// The scene copy waited for a computation: the steps are taken again
+    /// with it, so both describe the same document.
+    scene_waited: bool,
     copied_at: Option<f64>,
 }
 
@@ -156,6 +159,7 @@ impl AppState {
             zip_name: super::zip_name(super::now_secs()),
             scene_title,
             scene: SceneCopy::NotYet,
+            scene_waited: false,
             copied_at: None,
         });
     }
@@ -206,6 +210,7 @@ impl AppState {
         // Writing the scene needs the CAD kernel, which a running
         // computation may hold for long (SPEC §5.12): copy it later.
         if self.compute.kernel_busy() {
+            d.scene_waited = true;
             return;
         }
         let Some(title) = d.scene_title.clone() else {
@@ -235,6 +240,13 @@ impl AppState {
                 // A zip saved before the copy lacks it (the copy can wait
                 // for a running computation, SPEC §5.12).
                 d.saved = None;
+                if d.scene_waited {
+                    // The document may have changed meanwhile (the
+                    // computation finished): the steps follow the copy.
+                    d.contents.steps_json = self.session.steps_json();
+                    d.contents.op_count = self.session.op_count();
+                    d.contents.mesh_edits = self.session.mesh_edit_count();
+                }
             }
             Err(e) => {
                 d.scene = SceneCopy::Failed;

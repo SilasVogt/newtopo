@@ -2612,15 +2612,25 @@ fn grid_op(face: u32, n: u32) -> newtopo_core::Op {
 
 /// Computations run in the background from here on, and the next one
 /// does not end until the returned flag is cleared.
-fn hold_next_compute(h: &mut Harness) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+fn hold_next_compute(h: &mut Harness) -> HoldGuard {
     let hold = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     h.app.st.compute.sync = false;
     h.app.st.compute.test_hold = Some(hold.clone());
-    hold
+    HoldGuard(hold)
 }
 
-fn release(hold: &std::sync::atomic::AtomicBool) {
-    hold.store(false, std::sync::atomic::Ordering::Relaxed);
+/// Lets a held test worker end when dropped, so a failed assertion does
+/// not leave it waiting.
+struct HoldGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for HoldGuard {
+    fn drop(&mut self) {
+        release(self);
+    }
+}
+
+fn release(hold: &HoldGuard) {
+    hold.0.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Frames until the running computation was taken and a cancelled one
@@ -2648,13 +2658,15 @@ fn the_ui_keeps_drawing_while_an_op_computes() {
     let rev = h.app.st.doc.revision;
     assert!(h.app.st.apply(grid_op(0, 7)).is_none(), "still computing");
     assert!(h.app.st.compute.busy());
-    let t0 = std::time::Instant::now();
-    let mut n = 0;
-    while t0.elapsed() < crate::compute::SHOW_AFTER + std::time::Duration::from_millis(50) {
+    // Past the indicator's delay, without waiting for it.
+    h.app.st.compute.backdate(crate::compute::SHOW_AFTER);
+    // Every frame returns while the worker is held (a frame that waited
+    // for it would never return; the deadline is only a guard).
+    for _ in 0..10 {
+        let t0 = std::time::Instant::now();
         h.frames(1);
-        n += 1;
+        assert!(t0.elapsed().as_secs() < 30, "a frame waited for the worker");
     }
-    assert!(n >= 5, "frames go on: {n}");
     assert!(h.app.st.compute.busy(), "still running");
     let (label, _) = h.app.st.compute.running().unwrap();
     assert_eq!(label, "Surface Grid");
@@ -2694,6 +2706,7 @@ fn a_cancelled_op_leaves_the_document_unchanged() {
         .polygons
         .len();
     let rev = h.app.st.doc.revision;
+    let dirty = h.app.st.doc.is_dirty();
     let hold = hold_next_compute(&mut h);
     h.app.st.apply(grid_op(0, 9));
     h.frames(3);
@@ -2710,7 +2723,7 @@ fn a_cancelled_op_leaves_the_document_unchanged() {
     assert!(s.is_evaluated(), "caches as they were");
     assert_eq!(s.output_of(b).unwrap().polygons.len(), polys);
     assert_eq!(h.app.st.doc.revision, rev);
-    assert!(!h.app.st.doc.is_dirty() || rev == h.app.st.doc.revision);
+    assert_eq!(h.app.st.doc.is_dirty(), dirty, "saved marker as it was");
     // The worker stops at its next check; nothing of it arrives.
     release(&hold);
     frames_until_done(&mut h);
@@ -2840,8 +2853,19 @@ fn the_report_names_the_running_computation() {
         "{e}"
     );
     h.app.st.ui.report = None;
+    // It ran long enough to be seen.
+    h.app.st.compute.backdate(std::time::Duration::from_secs(2));
     h.app.st.cancel_compute();
     release(&hold);
+    frames_until_done(&mut h);
+    // A short computation cancelled afterwards does not replace it.
+    let hold = hold_next_compute(&mut h);
+    h.app
+        .st
+        .start_compute("Undo", |_s: &mut newtopo_core::Scene| (), |_, _| {});
+    h.app.st.cancel_compute();
+    release(&hold);
+    frames_until_done(&mut h);
     h.app.st.run(Cmd::ReportProblem);
     let d = h.app.st.ui.report.as_ref().unwrap();
     let e = crate::report::error_file(&d.contents);
@@ -3219,4 +3243,140 @@ fn a_cancelled_value_change_restores_the_shown_values() {
     release(&hold);
     frames_until_done(&mut h);
     assert!(h.app.st.mm.last.is_none());
+}
+
+/// The Iso line under a pointer that stays put comes back once a
+/// computation ends (it is not built while the kernel may be held), and a
+/// hover never calls the kernel while the previous position's worker runs.
+#[test]
+fn the_iso_preview_returns_when_the_kernel_is_free() {
+    let (mut h, b) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Iso);
+    // A hover on a face of the box, as the viewport would report it.
+    let p = h
+        .app
+        .st
+        .vd
+        .face_tris
+        .keys()
+        .find(|f| f.body == b.0)
+        .copied()
+        .unwrap();
+    let at = glam::DVec3::new(0.0, 0.0, 10.0);
+    h.app.st.hover = Some(crate::viewport::Hover::Face(p, at));
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 3));
+    h.app.st.on_hover_changed();
+    assert!(h.app.st.tool.iso_preview.is_none(), "not while held");
+    assert!(h.app.st.compute.hover_refresh);
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+    h.frames(1);
+    assert!(!h.app.st.compute.hover_refresh, "refreshed once free");
+    // (With the mock box the hit may not project onto the face; what
+    // matters is that the preview was asked for again.)
+    // A previous position's worker that still runs holds the next hover.
+    let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let g2 = gate.clone();
+    let j =
+        crate::compute::ViewJob::<Vec<Vec<glam::Vec3>>>::start(false, "Iso preview", move || {
+            while g2.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            vec![]
+        })
+        .err()
+        .unwrap();
+    h.app.st.compute.iso = Some(j);
+    h.app.st.on_hover_changed();
+    assert!(
+        h.app.st.compute.view_busy(),
+        "the dropped worker still runs"
+    );
+    assert!(
+        h.app.st.compute.hover_refresh,
+        "the new preview waits for it"
+    );
+    gate.store(false, std::sync::atomic::Ordering::Relaxed);
+    let t0 = std::time::Instant::now();
+    while h.app.st.compute.hover_refresh {
+        assert!(t0.elapsed().as_secs() < 10);
+        h.frames(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(!h.app.st.compute.view_busy());
+}
+
+/// Wheel ticks of a spread tool always run inside a preview, which Apply
+/// keeps as one undo step: ticks far apart, held while an earlier one
+/// computed, still make exactly one step (how the core coalesces inside
+/// the preview is not visible in the history).
+#[test]
+fn held_wheel_ticks_make_one_undo_step_after_apply() {
+    let (mut h, b) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Grid);
+    h.app.st.sel.faces.insert((b, FaceId(0)));
+    let before = h.app.st.doc.scene.as_ref().unwrap().doc_arc();
+    h.app.st.tool.seg.u = 2;
+    h.app.st.tool.seg.v = 2;
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply_segment(true);
+    h.frames(12); // 0.6 s: longer than the 400 ms gesture gap
+    h.app.st.tool.seg.u = 6;
+    h.app.st.apply_segment(true);
+    assert!(h.app.st.compute.held.is_some());
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+    h.frames(12);
+    assert!(h.app.st.doc.in_preview());
+    h.app.st.apply_preview();
+    h.app.st.compute.sync = true;
+    h.app.st.undo();
+    let s = h.app.st.doc.scene.as_ref().unwrap();
+    assert!(
+        std::sync::Arc::ptr_eq(&s.doc_arc(), &before),
+        "one Undo goes back to before the gesture"
+    );
+}
+
+/// A report whose scene copy waited for a computation takes its steps
+/// with the copy, so both describe the same document.
+#[test]
+fn a_waiting_scene_copy_takes_the_steps_with_it() {
+    let (mut h, _) = mesh_harness(false);
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 5));
+    h.app.st.run(Cmd::ReportProblem);
+    h.app.st.ui.report.as_mut().unwrap().choices.model = true;
+    h.frames(2);
+    let steps = h
+        .app
+        .st
+        .ui
+        .report
+        .as_ref()
+        .unwrap()
+        .contents
+        .steps_json
+        .clone();
+    assert!(
+        !steps.contains("\"applied\""),
+        "the Grid had not run: {steps}"
+    );
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+    h.frames(2);
+    let d = h.app.st.ui.report.as_ref().unwrap();
+    assert!(
+        d.contents.model.iter().any(|m| m.name.ends_with(".ntopo")),
+        "copied"
+    );
+    assert!(
+        d.contents.steps_json.contains("\"grid\""),
+        "{}",
+        d.contents.steps_json
+    );
 }

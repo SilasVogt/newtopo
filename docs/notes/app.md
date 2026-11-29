@@ -178,7 +178,8 @@ command degrades gracefully with no scene.
     are `Arc`s). `AppState::start_compute(label, job, done)` runs
     `job(&mut fork)` on a `compute` thread inside `core::cancel::run`;
     `done` gets `Ok((fork, value))` and decides what to keep (ops, undo,
-    redo, discard: `DocState::adopt(fork)`; refusals drop it). Cancel sets
+    redo, discard: `DocState::adopt(fork, true)`, where `true` bumps the
+    revision so the view caches rebuild; refusals drop it). Cancel sets
     the flag and calls `done(Err(Cancelled))` at once without waiting: the
     open scene was never touched. `core::cancel::check()` unwinds with a
     `Cancelled` payload via `resume_unwind`, so the panic hook (and the
@@ -279,5 +280,4 @@ them.
 | Orbit camera, framing, projection matrices (depth 0..1) | Standard formulas; own implementation |
 | Edge loop / ring / face strip walks over the output mesh | Own design from SPEC §6.14 |
 | Fuzzy command matching (subsequence with word-start and run bonuses) | Own design |
-| Background computations: work on a forked scene, cooperative cancel by unwinding with a marker payload (`core::cancel`), drop the fork on cancel | Own design (uses only `std::panic::resume_unwind` / `catch_unwind` as documented in the Rust standard library) |
 | Themes, icons, logo, colours, wording | Own design (no third-party art); fonts: Noto Sans (SIL OFL 1.1) |

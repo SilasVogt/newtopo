@@ -179,12 +179,15 @@ impl Scene {
         }
     }
 
-    /// Every body's output is evaluated for the current document, so
-    /// reading it ([`Scene::output`], [`Scene::eval`]) computes nothing.
+    /// Every body is evaluated for the current document, so the readers
+    /// built on evaluation ([`Scene::output`], [`Scene::eval`],
+    /// [`Scene::patches`], [`Scene::stats`], [`Scene::dormant_edits`])
+    /// compute nothing. Bodies with mesh edits count too: `output` shows
+    /// their edited mesh, but `eval` and the dormant-edit readers still
+    /// evaluate them.
     pub fn is_evaluated(&self) -> bool {
         self.doc.bodies.iter().all(|b| {
             !self.bodies.contains_key(&b.id)
-                || self.doc.meshes.contains_key(&b.id)
                 || self
                     .evals
                     .get(&b.id)

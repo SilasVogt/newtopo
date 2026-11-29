@@ -839,10 +839,13 @@ it.
   last read where reading would evaluate, the linked and symmetric faces'
   tint pauses, autosave and a finished import wait until then, the
   report adds the open scene's copy only then (saving the report before
-  says so), *Check output mesh* is refused, and input that changes the
-  document stays refused ("A cancelled computation is still stopping").
-  The Iso preview's own worker makes only short calls, so a new pointer
-  position waits at most for one of them.
+  says so; its steps are taken again with the copy, so both describe the
+  same document), *Check output mesh* is refused, and input that changes
+  the document stays refused ("A cancelled computation is still
+  stopping"). The Iso line under the pointer is built again once the
+  kernel is free, also when the pointer has not moved. A new pointer
+  position also waits for the worker of the previous position's Iso line,
+  which is cancelled but may be inside a kernel call.
 - Selection and tool state that follow an op (Collapse and Remove clear
   the edges they took, Cut clears its path, Show ends a view-only hide)
   change only once the op is accepted; a cancelled or refused op leaves
@@ -853,8 +856,8 @@ it.
   and is reported like any caught engine panic (§5.11); so is one in the
   Iso preview's worker (a superseded preview is silent).
 - The problem report names the computation that was running when it was
-  made, or the last long one and how it ended, and cancelled ops are in
-  its steps (§5.11).
+  made, or the last long one (one that ran long enough to show the bar)
+  and how it ended, and cancelled ops are in its steps (§5.11).
 - Opening a scene, importing (the new objects' first evaluation), Discard
   mesh edits, the direct mesh tools (slides, Target Merge, Merge at
   Center), the compare view's "before" half (when no computation runs) and

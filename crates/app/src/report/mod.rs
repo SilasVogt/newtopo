@@ -557,11 +557,16 @@ pub struct Contents {
 
 /// `error.txt` for a report's contents.
 pub fn error_file(c: &Contents) -> String {
-    let mut s = error_text(c.failure.as_ref());
-    if let Some(a) = &c.activity {
-        s.push_str(&clean(&format!("{a}\n")));
+    let s = error_text(c.failure.as_ref());
+    let Some(a) = &c.activity else {
+        return s;
+    };
+    // Before the backtrace, so the prompt's first lines keep it.
+    let line = clean(&format!("{a}\n"));
+    match s.find("\nBacktrace:\n") {
+        Some(i) => format!("{}{line}{}", &s[..i + 1], &s[i + 1..]),
+        None => s + &line,
     }
-    s
 }
 
 /// `error.txt`.

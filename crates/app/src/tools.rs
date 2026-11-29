@@ -406,10 +406,9 @@ impl AppState {
     }
 
     /// Apply a spread tool's ops (see [`AppState::apply_segment`]).
+    /// The wheel gesture's timer runs from the tick itself
+    /// ([`AppState::apply_segment`] stamps it), also for held ticks.
     pub fn apply_segment_ops(&mut self, ops: Vec<Op>, coalesce: bool) {
-        if coalesce {
-            self.tool.wheel_last = Some(self.time);
-        }
         let then = |st: &mut AppState, outs: &[newtopo_core::ops::OpOutcome]| {
             st.tool.last_lines_added = Some(outs.iter().map(|o| o.lines_added).sum());
         };
@@ -663,11 +662,14 @@ impl AppState {
             return;
         }
         // A line still computing for the old position is not needed.
-        self.compute.iso = None;
-        // The preview needs the CAD kernel, which a running computation
-        // may hold for long (SPEC §5.12).
-        if self.compute.kernel_busy() {
+        self.compute.drop_iso();
+        // The preview calls the CAD kernel here, which serves one call at
+        // a time: not while a computation (or the line's own worker for
+        // the old position) may be inside one (SPEC §5.12). It is built
+        // once the kernel is free.
+        if self.compute.kernel_busy() || self.compute.view_busy() {
             self.tool.iso_preview = None;
+            self.compute.hover_refresh = true;
             return;
         }
         self.tool.iso_preview = match self.hover {
