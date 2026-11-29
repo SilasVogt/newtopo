@@ -459,6 +459,9 @@ impl Scene {
     pub fn begin_preview(&mut self) {
         if self.preview.is_none() {
             self.coalesce = None;
+            // A mesh edit from before the preview is not amended inside it
+            // (the amendment would become a step of its own on commit).
+            self.amend_mark = None;
             self.preview = Some(PreviewMark {
                 doc: self.doc.clone(),
                 undo: self.undo.clone(),

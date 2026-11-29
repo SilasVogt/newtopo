@@ -375,8 +375,18 @@ fn mesh_edits_in_a_preview_are_provisional() {
     assert_eq!(*s.doc(), start);
     s.commit_preview();
     assert!(!s.can_amend_meshes());
-    assert!(s.amend_meshes(vec![(b, Some(moved))]).is_err());
+    assert!(s.amend_meshes(vec![(b, Some(moved.clone()))]).is_err());
     assert_eq!(*s.doc(), start);
+    // An edit made before a preview is not amended inside it.
+    assert!(s.set_meshes(vec![(b, Some(moved.clone()))]).unwrap());
+    assert!(s.can_amend_meshes());
+    let edited = s.doc().clone();
+    s.begin_preview();
+    assert!(!s.can_amend_meshes());
+    assert!(s.amend_meshes(vec![(b, None)]).is_err());
+    assert_eq!(*s.doc(), edited);
+    s.cancel_preview();
+    assert_eq!(*s.doc(), edited);
 }
 
 /// A valid mesh that differs from `m`: the ring's first vertex moved a

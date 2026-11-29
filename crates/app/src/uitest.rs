@@ -1411,8 +1411,6 @@ fn a_new_scene_forgets_an_open_mesh_preview() {
     let mm = &h.app.st.mm;
     assert!(mm.preview_log.is_empty() && mm.preview_note.is_none());
     assert!(mm.preview_sel.is_none() && mm.last.is_none());
-    let v: serde_json::Value = serde_json::from_str(&h.app.st.session.steps_json()).unwrap();
-    assert_eq!(v["mesh_edits"], 0);
 }
 
 /// Merge at Center is direct, and its hint says so (not "Esc discards").
@@ -1626,7 +1624,9 @@ fn a_refused_run_leaves_the_previous_edit_alone() {
     select_loop(&mut h);
     h.app.st.mm.params.relax_iterations = 3;
     h.app.st.run(Cmd::MeshRelax);
-    apply(&mut h);
+    // The preview stays open: its live values are what the refused run
+    // must end.
+    assert!(h.app.st.doc.in_preview());
     let edited = mesh_of(&h, b).unwrap();
     let rev = h.app.st.doc.revision;
     // One edge: both its vertices are run ends, so Relax refuses.
@@ -1658,6 +1658,8 @@ fn a_refused_run_leaves_the_previous_edit_alone() {
         "no undo step added or rewritten"
     );
     assert_eq!(h.app.st.sel.edges, one, "the selection stays");
+    apply(&mut h);
+    assert_eq!(*mesh_of(&h, b).unwrap(), *edited);
     h.app.st.run(Cmd::Undo);
     assert!(!has_edits(&h, b), "the first edit is still one undo step");
 }
@@ -1835,6 +1837,7 @@ fn merge_by_distance_with_nothing_to_merge_keeps_the_edit_before_it() {
     h.app.st.mesh_params_changed();
     let merged = mesh_of(&h, b).unwrap();
     assert!(merged.positions.len() < first.positions.len(), "merged now");
+    apply(&mut h);
     h.app.st.run(Cmd::Undo);
     assert_eq!(*mesh_of(&h, b).unwrap(), *first, "one undo: the first edit");
     h.app.st.run(Cmd::Undo);

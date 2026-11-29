@@ -1858,6 +1858,11 @@ impl AppState {
             self.prefs.mesh_warning = false;
             self.dirty_settings = true;
         }
+        // A preview opened while the warning was up still has to end first.
+        if self.doc.in_preview() {
+            self.toast(ToastKind::Info, S::PREVIEW_PENDING);
+            return;
+        }
         self.enter_mesh_mode();
     }
 

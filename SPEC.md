@@ -1781,9 +1781,10 @@ its quads concave is refused.
   **Apply**. Changing a value in the tool panel updates the preview.
   **Apply** (button or Enter) keeps it as one undo step; after that the
   values no longer change it. A run that changes nothing opens no preview
-  and says what it found in a toast, leaving the selection as it was. **Discard** (button, Esc after a pending
-  slide drag or Target Merge pick, or Undo) puts the mesh and the selection
-  back as they were, with no undo step. Edits made while the bar is open
+  and says what it found in a toast, leaving the selection as it was.
+  **Discard** (button, Esc after a pending slide drag or Target Merge pick,
+  or Undo) puts the mesh and the selection back as they were, with no undo
+  step. Edits made while the bar is open
   (another tool, a slide) join the same preview. Save, export, Send to
   Blender, autosave, "Discard mesh edits" and leaving mesh mode wait for
   the preview. The problem report logs a previewed edit when it is
