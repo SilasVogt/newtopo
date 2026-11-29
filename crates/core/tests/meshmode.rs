@@ -336,7 +336,7 @@ fn mesh_edits_in_a_preview_are_provisional() {
     let (mut s, b) = gridded_box();
     let m = s.editable_mesh(b).unwrap();
     let ring = edge_loop(&m, m.edges()[40].0, m.edges()[40].1).unwrap();
-    let steps_before = s.can_undo();
+    let start = s.doc().clone();
     // Cancel: nothing is left, and no undo step.
     s.begin_preview();
     let moved = jitter(&m, &ring);
@@ -346,8 +346,13 @@ fn mesh_edits_in_a_preview_are_provisional() {
     s.amend_meshes(vec![(b, Some(jitter(&moved, &ring)))])
         .unwrap();
     s.cancel_preview();
-    assert!(!s.has_mesh_edits(b));
-    assert_eq!(s.can_undo(), steps_before);
+    assert_eq!(*s.doc(), start);
+    assert!(!s.can_amend_meshes(), "nothing to amend after a cancel");
+    // One undo from here is the step from before the preview, not a new one.
+    assert!(s.undo());
+    assert_ne!(*s.doc(), start);
+    assert!(s.redo());
+    assert_eq!(*s.doc(), start);
     // Commit: one undo step for the edit and its amendment.
     s.begin_preview();
     assert!(s.set_meshes(vec![(b, Some(moved.clone()))]).unwrap());
@@ -355,9 +360,23 @@ fn mesh_edits_in_a_preview_are_provisional() {
     s.amend_meshes(vec![(b, Some(again.clone()))]).unwrap();
     s.commit_preview();
     assert_eq!(*s.editable_mesh(b).unwrap(), again);
+    assert!(
+        !s.can_amend_meshes(),
+        "the committed preview is one step; its edit is not amended alone"
+    );
+    assert!(s.amend_meshes(vec![(b, Some(moved.clone()))]).is_err());
     assert!(s.undo());
-    assert!(!s.has_mesh_edits(b));
-    assert_eq!(s.can_undo(), steps_before);
+    assert_eq!(*s.doc(), start);
+    // An edit amended back to where it started commits as nothing: the
+    // step before the preview must not become amendable.
+    s.begin_preview();
+    assert!(s.set_meshes(vec![(b, Some(moved.clone()))]).unwrap());
+    s.amend_meshes(vec![(b, None)]).unwrap();
+    assert_eq!(*s.doc(), start);
+    s.commit_preview();
+    assert!(!s.can_amend_meshes());
+    assert!(s.amend_meshes(vec![(b, Some(moved))]).is_err());
+    assert_eq!(*s.doc(), start);
 }
 
 /// A valid mesh that differs from `m`: the ring's first vertex moved a

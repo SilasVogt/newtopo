@@ -949,7 +949,7 @@ impl AppState {
                 .button(format!("{}  ({})", S::HIST_PURGE, dormant.len()))
                 .clicked()
             {
-                self.apply(Op::PurgeDormant);
+                self.run(Cmd::PurgeDormant);
             }
         }
         if !phase.is_empty() {
@@ -962,6 +962,12 @@ impl AppState {
                 };
                 history_row(ui, &pal, Icon::Link, "Phase reference", &label, false);
             }
+        }
+        // Rules and edits are CAD editing; mesh mode leaves them alone
+        // (and a mesh preview must not pick up a rule deletion).
+        if (delete_rule.is_some() || delete_edit.is_some()) && self.in_mesh_mode() {
+            self.toast(ToastKind::Info, S::TOAST_MESH_HISTORY_CAD);
+            return;
         }
         if let Some(id) = delete_rule {
             self.apply(Op::DeleteRule { rule: id });

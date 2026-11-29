@@ -1145,6 +1145,7 @@ impl AppState {
             self.doc.commit_preview();
             // A mesh tool's live values end with its preview.
             self.mm.last = None;
+            self.mm.slide = None;
             for tool in std::mem::take(&mut self.mm.preview_log) {
                 self.session
                     .mesh_edit(tool, crate::report::Outcome::Applied);
@@ -1573,6 +1574,7 @@ impl AppState {
                 self.session.new_scene();
                 self.end_compare();
                 self.drop_held_import();
+                self.forget_mesh_edit_state();
                 self.doc.close();
                 self.demo = None;
                 self.sel = Selection::default();

@@ -1758,7 +1758,9 @@ its quads concave is refused.
   mode has its own tool panel and its own vertex/edge/face selection; CAD
   tools (and the Preview, Auto-fill, Link and Symmetry toggles) are not
   available in mesh mode, mesh tools not in CAD mode (a toast says so).
-  Switching is refused while a CAD preview is open (§5.10).
+  Switching either way is refused while a preview is open (§5.10). The
+  History panel's rule and edit actions are CAD editing too and are refused
+  in mesh mode.
 - **Entry warning**: the first switch to mesh mode in a session shows one
   dialog: mesh editing is destructive (vertices may leave the CAD surface;
   slides and merges apply at once, with only Undo, and tools with values
@@ -1778,7 +1780,8 @@ its quads concave is refused.
   editing: "Preview", the tool and what it did, **Compare**, **Discard**,
   **Apply**. Changing a value in the tool panel updates the preview.
   **Apply** (button or Enter) keeps it as one undo step; after that the
-  values no longer change it. **Discard** (button, Esc after a pending
+  values no longer change it. A run that changes nothing opens no preview
+  and says what it found in a toast, leaving the selection as it was. **Discard** (button, Esc after a pending
   slide drag or Target Merge pick, or Undo) puts the mesh and the selection
   back as they were, with no undo step. Edits made while the bar is open
   (another tool, a slide) join the same preview. Save, export, Send to
@@ -1813,8 +1816,8 @@ its quads concave is refused.
   `Shift+C`, Resample `Alt+R`, Decimate `Shift+D`; Discard mesh edits and
   Select shortest path from the palette. Esc ends a slide drag (the slide
   so far stays, as one undo step that Undo reverts), then cancels a first
-  Target Merge pick, then the tool; with nothing of those, it exits
-  isolate as in CAD mode.
+  Target Merge pick, then discards an open preview, then leaves the tool;
+  with nothing of those, it exits isolate as in CAD mode.
 - A mesh edit, undo or redo that changes a body's mesh drops that body's
   mesh-mode selection (its indices no longer fit); a mesh tool's own edit
   carries the selection over (the run it worked on, or the merged vertex).

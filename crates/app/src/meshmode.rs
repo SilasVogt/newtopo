@@ -113,6 +113,7 @@ impl MeshTool {
             MeshTool::VertexSlide => S::HINT_MESH_VERTEX_SLIDE,
             MeshTool::EdgeSlide => S::HINT_MESH_EDGE_SLIDE,
             MeshTool::TargetMerge => S::HINT_MESH_TARGET_MERGE,
+            MeshTool::MergeAtCenter => S::HINT_MESH_DIRECT,
             _ => S::HINT_MESH_RUN,
         }
     }
@@ -1217,13 +1218,22 @@ impl AppState {
         if opens {
             self.mm.preview_sel = Some(self.sel.clone());
             self.mm.preview_note = None;
+            self.mm.preview_log.clear();
             self.doc.begin_preview();
         }
         self.mesh_apply(op, amend);
         if opens {
             self.doc.close_empty_preview();
             if !self.doc.in_preview() {
+                // Nothing to preview: say what the tool found instead (the
+                // bar that would have said it never opened).
                 self.mm.preview_sel = None;
+                self.mm.preview_log.clear();
+                if let Some(note) = self.mm.preview_note.take()
+                    && !amend
+                {
+                    self.toast(ToastKind::Info, note);
+                }
             }
         }
     }
@@ -1330,8 +1340,11 @@ impl AppState {
             }
         }
         self.ensure_meshes();
-        // The selection follows the edit (whole-mesh tools clear it).
-        for (b, out) in &results {
+        // The selection follows the edit (whole-mesh tools clear it). A
+        // first run that changed nothing leaves it alone: its indices
+        // still fit, and a new value may yet turn the run into an edit.
+        let follow = op.stepped;
+        for (b, out) in results.iter().filter(|_| follow) {
             let whole = op
                 .bodies
                 .iter()
@@ -1648,6 +1661,17 @@ impl AppState {
             }
         }
         out
+    }
+
+    /// A scene was closed or replaced: nothing of a mesh preview or of the
+    /// last edit's live values carries over to the next one.
+    pub fn forget_mesh_edit_state(&mut self) {
+        self.mm.last = None;
+        self.mm.slide = None;
+        self.mm.merge_from = None;
+        self.mm.preview_note = None;
+        self.mm.preview_sel = None;
+        self.mm.preview_log.clear();
     }
 
     /// Esc in mesh mode: a slide drag, then the first Target Merge pick,

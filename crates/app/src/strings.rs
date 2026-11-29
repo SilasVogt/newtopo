@@ -405,6 +405,9 @@ pub const HINT_MESH_EDGE_SLIDE: &str =
     "Edge Slide: drag in the viewport to slide the selected edge loop to either side";
 pub const HINT_MESH_TARGET_MERGE: &str =
     "Target Merge: click a vertex, then the vertex it merges into";
+pub const TOAST_MESH_HISTORY_CAD: &str =
+    "Rules and edits belong to CAD editing. Switch to CAD editing (M) to change them.";
+pub const HINT_MESH_DIRECT: &str = "Applied to the selection at once · Undo reverts it";
 pub const HINT_MESH_RUN: &str =
     "Shown as a preview · change a value to update it · Enter applies, Esc discards";
 pub const TOAST_MESH_NO_SCENE: &str =

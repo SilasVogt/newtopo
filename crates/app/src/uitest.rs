@@ -1368,18 +1368,60 @@ fn a_value_that_makes_an_unchanged_tool_change_something_opens_the_preview() {
     select_loop(&mut h);
     h.app.st.mm.params.merge_selected = false;
     h.app.st.mm.params.merge_pct = 1e-7;
+    let sel = h.app.st.sel.edges.clone();
     h.app.st.run(Cmd::MeshMergeByDistance);
     assert!(
         !h.app.st.doc.in_preview(),
         "nothing merged, nothing to preview"
     );
     assert!(!has_edits(&h, b));
+    // The tool still says what it found, and the selection is untouched.
+    assert!(
+        h.app
+            .st
+            .toasts
+            .items
+            .last()
+            .is_some_and(|t| t.text.contains("No vertices closer")),
+        "{:?}",
+        h.app.st.toasts.items.last()
+    );
+    assert!(h.app.st.mm.preview_note.is_none());
+    assert_eq!(h.app.st.sel.edges, sel);
     h.app.st.mm.params.merge_pct = 30.0;
     h.app.st.mesh_params_changed();
     assert!(has_edits(&h, b), "{:?}", h.app.st.toasts.items.last());
     assert!(h.app.st.doc.in_preview(), "the edit is a preview");
     h.key(Key::Escape, Modifiers::NONE);
     assert!(!h.app.st.doc.in_preview() && !has_edits(&h, b));
+    assert_eq!(h.app.st.sel.edges, sel, "Discard puts the selection back");
+}
+
+/// A scene replaced while a mesh preview is open takes nothing of it
+/// along: the abandoned edit is not logged as applied in the next scene.
+#[test]
+fn a_new_scene_forgets_an_open_mesh_preview() {
+    let (mut h, _) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    h.app.st.run(Cmd::MeshRelax);
+    assert!(h.app.st.doc.in_preview());
+    assert!(!h.app.st.mm.preview_log.is_empty());
+    h.app.st.do_pending(crate::app::PendingAfterPrompt::New);
+    let mm = &h.app.st.mm;
+    assert!(mm.preview_log.is_empty() && mm.preview_note.is_none());
+    assert!(mm.preview_sel.is_none() && mm.last.is_none());
+    let v: serde_json::Value = serde_json::from_str(&h.app.st.session.steps_json()).unwrap();
+    assert_eq!(v["mesh_edits"], 0);
+}
+
+/// Merge at Center is direct, and its hint says so (not "Esc discards").
+#[test]
+fn merge_at_center_does_not_claim_to_be_a_preview() {
+    use crate::meshmode::MeshTool;
+    assert!(!MeshTool::MergeAtCenter.hint().contains("preview"));
+    assert!(MeshTool::MergeAtCenter.hint().contains("Undo"));
+    assert!(MeshTool::LoopCleanup.hint().contains("preview"));
 }
 
 /// Slides, Target Merge and Merge at Center are the edit themselves: no
@@ -1584,6 +1626,7 @@ fn a_refused_run_leaves_the_previous_edit_alone() {
     select_loop(&mut h);
     h.app.st.mm.params.relax_iterations = 3;
     h.app.st.run(Cmd::MeshRelax);
+    apply(&mut h);
     let edited = mesh_of(&h, b).unwrap();
     let rev = h.app.st.doc.revision;
     // One edge: both its vertices are run ends, so Relax refuses.
@@ -2130,6 +2173,7 @@ fn locked_objects_are_not_edited_in_mesh_mode() {
     h.app.st.mm.params.relax_iterations = 3;
     h.app.st.run(Cmd::MeshRelax);
     assert!(has_edits(&h, b));
+    apply(&mut h);
     let before = mesh_of(&h, b).unwrap();
     // Lock the object while its loop is still selected.
     select_loop(&mut h);
