@@ -1205,17 +1205,22 @@ impl AppState {
             rev: 0,
             stepped: false,
         };
-        // A tool with values shows its result as a preview: nothing is
-        // kept until Apply. Run while a preview is open, it joins it.
-        let opens = t.previews() && !self.doc.in_preview();
+        self.mesh_apply_previewed(op, false);
+    }
+
+    /// [`AppState::mesh_apply`] for a tool with values: its result is a
+    /// preview, so nothing is kept until Apply. Opens the preview if none
+    /// is open (otherwise the edit joins it) and closes it again when the
+    /// run was refused or changed nothing.
+    fn mesh_apply_previewed(&mut self, op: LastOp, amend: bool) {
+        let opens = op.tool.previews() && !self.doc.in_preview();
         if opens {
             self.mm.preview_sel = Some(self.sel.clone());
             self.mm.preview_note = None;
             self.doc.begin_preview();
         }
-        self.mesh_apply(op, false);
+        self.mesh_apply(op, amend);
         if opens {
-            // Refused, or nothing changed: no preview.
             self.doc.close_empty_preview();
             if !self.doc.in_preview() {
                 self.mm.preview_sel = None;
@@ -1368,7 +1373,9 @@ impl AppState {
             && op.rev == self.doc.revision
             && (!op.stepped || self.doc.can_amend_meshes())
         {
-            self.mesh_apply(op, true);
+            // A first run that changed nothing left no preview open: a new
+            // value that does change something opens it now.
+            self.mesh_apply_previewed(op, true);
         } else if t == MeshTool::EdgeSlide {
             // Edge Slide needs no drag: the factor alone slides the loop.
             self.mesh_run(t, None);

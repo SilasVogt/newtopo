@@ -1358,6 +1358,30 @@ fn a_mesh_tool_with_values_previews_until_applied() {
     assert_eq!(*mesh_of(&h, b).unwrap(), *kept);
 }
 
+/// A tool whose first run changes nothing opens no preview; a value that
+/// then makes it change something opens one (the edit is never applied
+/// without the bar).
+#[test]
+fn a_value_that_makes_an_unchanged_tool_change_something_opens_the_preview() {
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    select_loop(&mut h);
+    h.app.st.mm.params.merge_selected = false;
+    h.app.st.mm.params.merge_pct = 1e-7;
+    h.app.st.run(Cmd::MeshMergeByDistance);
+    assert!(
+        !h.app.st.doc.in_preview(),
+        "nothing merged, nothing to preview"
+    );
+    assert!(!has_edits(&h, b));
+    h.app.st.mm.params.merge_pct = 30.0;
+    h.app.st.mesh_params_changed();
+    assert!(has_edits(&h, b), "{:?}", h.app.st.toasts.items.last());
+    assert!(h.app.st.doc.in_preview(), "the edit is a preview");
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.app.st.doc.in_preview() && !has_edits(&h, b));
+}
+
 /// Slides, Target Merge and Merge at Center are the edit themselves: no
 /// preview, no bar.
 #[test]
