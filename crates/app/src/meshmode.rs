@@ -445,7 +445,7 @@ impl AppState {
         }
         // Baking evaluates, which asks the CAD kernel (SPEC §5.12); the
         // document can't change meanwhile, so this is only a later bake.
-        if self.compute.kernel_busy() && self.mm.meshes_rev.is_some() {
+        if self.compute.kernel_busy() {
             return;
         }
         self.mm.meshes_rev = Some(self.doc.revision);
@@ -1980,6 +1980,11 @@ impl AppState {
     }
 
     pub fn confirm_mesh_warning(&mut self) {
+        // Entering bakes the meshes, which evaluates through the CAD
+        // kernel: the warning stays up while a computation may hold it.
+        if self.refuse_if_busy() {
+            return;
+        }
         self.mm.dialog = false;
         if self.mm.dont_show {
             self.prefs.mesh_warning = false;

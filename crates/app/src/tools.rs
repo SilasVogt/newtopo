@@ -1010,10 +1010,13 @@ impl AppState {
             self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY);
             return;
         }
-        // One undo step for the whole selection; the collapsed edges leave
+        // One undo step for the whole selection; the edges it took leave
         // the selection once it is accepted (a refused or cancelled
-        // Collapse keeps it).
-        self.apply_group_then(ops, false, |st, _| st.sel.edges.clear());
+        // Collapse keeps them, and edges selected meanwhile stay).
+        let taken = self.sel.edges.clone();
+        self.apply_group_then(ops, false, move |st, _| {
+            st.sel.edges.retain(|e| !taken.contains(e));
+        });
     }
 
     /// Delete in edge mode (SPEC §6.7, §6.10).

@@ -3380,3 +3380,69 @@ fn a_waiting_scene_copy_takes_the_steps_with_it() {
         d.contents.steps_json
     );
 }
+
+/// An accepted Collapse takes only the edges it was given out of the
+/// selection: an edge selected while it computed stays selected.
+#[test]
+fn an_accepted_collapse_keeps_edges_selected_meanwhile() {
+    let (mut h, _) = mesh_harness(false);
+    h.key(Key::Num2, Modifiers::NONE);
+    let keys: Vec<crate::selection::EdgeSel> = h
+        .app
+        .st
+        .vd
+        .edges
+        .iter()
+        .filter_map(|e| match &e.sel {
+            Some(s @ crate::selection::EdgeSel::Key(..)) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    let rev = h.app.st.doc.revision;
+    // The first generated edge whose Collapse the engine accepts.
+    let mut taken = None;
+    for e in &keys {
+        h.app.st.sel.edges.clear();
+        h.app.st.sel.edges.insert(e.clone());
+        h.app.st.collapse_selected();
+        if h.app.st.doc.revision != rev {
+            taken = Some(e.clone());
+            h.app.st.discard_preview();
+            break;
+        }
+        h.app.st.ui.confirm = None;
+    }
+    let e = taken.expect("an edge that collapses");
+    let other = keys.iter().find(|k| **k != e).unwrap().clone();
+    h.app.st.sel.edges.clear();
+    h.app.st.sel.edges.insert(e.clone());
+    let hold = hold_next_compute(&mut h);
+    h.app.st.collapse_selected();
+    assert!(h.app.st.compute.busy());
+    h.app.st.sel.edges.insert(other.clone());
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+    assert!(h.app.st.doc.in_preview(), "accepted");
+    assert!(!h.app.st.sel.edges.contains(&e), "the collapsed edge left");
+    assert!(h.app.st.sel.edges.contains(&other), "the new one stayed");
+}
+
+/// Confirming the mesh-mode warning while a computation runs is refused
+/// (entering bakes the meshes through the CAD kernel); the warning stays.
+#[test]
+fn the_mesh_warning_waits_for_a_computation() {
+    let (mut h, _) = mesh_harness(true);
+    h.key(Key::M, Modifiers::NONE);
+    h.frames(1);
+    assert!(h.app.st.mm.dialog, "the warning is up");
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 4));
+    h.app.st.confirm_mesh_warning();
+    assert!(h.app.st.mm.dialog, "still up");
+    assert!(!h.app.st.in_mesh_mode());
+    assert!(toast_has(&h, crate::strings::COMPUTE_BUSY));
+    h.app.st.compute.test_hold = None;
+    release(&hold);
+    frames_until_done(&mut h);
+}
