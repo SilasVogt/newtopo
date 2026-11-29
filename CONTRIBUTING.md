@@ -99,8 +99,9 @@ and that you license it under the project's licence.
 
 - **The app never changes the mesh on its own.** CAD-stage tools show a
   preview and apply on confirmation (SPEC §5.10). Mesh mode (SPEC §9.5) is
-  destructive by design: each edit applies at once as one undo step. No
-  automatic topology changes, no silent clean-up.
+  destructive by design: its tools with values preview the same way, and
+  its direct tools (slides, Target Merge, Merge at Center) apply at once as
+  one undo step each. No automatic topology changes, no silent clean-up.
 - **Either the output validates or the op is refused with a reason.** No
   op may leave an invalid mesh behind.
 - **No telemetry, no uploads.** The only network request the app makes is
