@@ -1,8 +1,8 @@
 # Instructions for coding agents
 
 newtopo is a Rust desktop app (egui, wgpu) that turns CAD models into
-game-ready polygon meshes. Humans: see [`CONTRIBUTING.md`](CONTRIBUTING.md); it has the
-reasons behind the rules below.
+game-ready polygon meshes. Humans: see [`CONTRIBUTING.md`](CONTRIBUTING.md);
+it has the reasons behind the rules below.
 
 ## Commands
 

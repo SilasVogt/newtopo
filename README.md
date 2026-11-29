@@ -6,7 +6,7 @@ Turn CAD solids (STEP, IGES) into optimized, game-ready polygon meshes.
 
 newtopo loads the exact B-rep of a CAD model. Every CAD face starts as one
 polygon. You add edge lines that follow the exact surfaces (Connect, Surface
-Grid, Slice, Iso, Cut), auto-fill splits what's left into quads and
+Grid, Slice, Iso, Cut), auto-fill can split what's left into quads and
 triangles using only existing vertices, and you export FBX, OBJ or glTF, or
 send the mesh straight to Blender. Every rule stays editable: change a count
 and the mesh regenerates.
