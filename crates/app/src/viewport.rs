@@ -107,7 +107,7 @@ impl AppState {
         }
     }
 
-    fn local(&self, p: Pos2) -> DVec2 {
+    pub(crate) fn local(&self, p: Pos2) -> DVec2 {
         DVec2::new(
             (p.x - self.view.rect.left()) as f64,
             (p.y - self.view.rect.top()) as f64,

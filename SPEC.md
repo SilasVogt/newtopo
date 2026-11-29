@@ -881,8 +881,10 @@ Evenly spaced cuts across part of a body, like a stack of planes.
 Places one exact iso line where you click.
 
 - Hover over a face: preview the iso line (u or v constant) through the cursor.
-  `Tab` switches direction. Snapping (toggle `N`) to existing vertices and
-  edge midpoints along the line's path.
+  `Tab` switches direction. Snapping (toggle `N`): within 10 px of an
+  existing vertex, or of the midpoint of an edge, that lies on the hovered
+  face, the line runs exactly through it (a marker shows the point). This
+  is how a line is continued from one that ends on a shared edge.
 - Click commits one line; the tool stays active.
 - By default the line stops at holes and at the face boundary. **Through**
   (`A`) continues it past holes in the same face and across face boundaries:
@@ -892,6 +894,16 @@ Places one exact iso line where you click.
   the parameter value through that point, and continue. Neighbouring faces'
   UV axes don't need to line up; the match is in 3D. Stop where no direction
   matches, at a sharp edge, or when the walk returns to its start (a loop).
+  A line may run through a face twice at different values (across a boss
+  it crosses the ring fillet on both sides, whichever of the faces it was
+  started on). It comes back to a face on its own way from the start only
+  once, and only if it did not bend (by more than 1°) at any crossing since
+  it left that face: where neighbouring faces' directions differ by a few
+  degrees the line bends at each crossing and would otherwise zigzag back
+  to a face at a new value for ever. A line that comes back to a face
+  within 0.5 % of the value of a line the walk already has there is that
+  line again and is not added. A walk also ends at about 8 pieces per face
+  of the body.
   The rule stores the pieces it produced as
   `IsoPiece { face, dir, value, seed: Option<f64> }`. `seed` (the click
   position, as a parameter along
@@ -1468,8 +1480,18 @@ vertex count or edge length.
 
 #### 9.5.6 Vertex Slide
 Moves vertices along one of their edges, for example to line a vertex up
-with a neighbouring loop. Built for dragging: the edges are chosen once
-(a *plan*), then the factor changes on every mouse move.
+with a neighbouring loop. Built for dragging: a *plan* holds the chosen
+edges, and the factor changes on every mouse move.
+
+- **In the app**: a drag that starts on a vertex slides that vertex alone,
+  whatever is selected (in vertex mode it becomes the selection); only if
+  it is one of several selected vertices do they all slide. A drag that
+  starts anywhere else slides the selection. The edge follows the drag for
+  as long as it lasts: of the neighbours the vertex may slide towards
+  (`slide_candidates`), the one whose edge points most nearly along the
+  drag on screen, kept until another fits clearly better. Dragging another
+  way slides along another edge, from where the vertex started. The whole
+  drag is one undo step.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
@@ -1676,7 +1698,12 @@ Click a vertex, then the vertex it merges into: the first disappears, its
 polygons use the second, which stays where it is. Vertices that share a
 polygon merge under the §9.5.2 rules (feature-curve vertices only along
 their curve into a curve neighbour, corners and pinned vertices never; the
-result must stay valid). Vertices that share no polygon are welded
+result must stay valid). **Protect corners** (parameter, on; the app's
+checkbox is off by default) is the explicit override for corners: off, a
+corner merges into the picked neighbour like a free vertex, and if it was
+pinned the neighbour is pinned in its place. Two feature edges still
+never fold onto each other (the corner's and the neighbour's edge to the
+same vertex), so a closed feature loop keeps at least three vertices. The refusal names the option. Vertices that share no polygon are welded
 (Merge by Distance's weld rules, §9.5.7), for example to zip up a slit:
 the first vertex moves onto the second, which survives whatever the role
 order of §9.5.7 would pick. Moving it reshapes its polygons, so they are

@@ -3,7 +3,8 @@
 //! Space, Target Merge and "Stay on CAD surface".
 
 use super::synth::*;
-use super::tests::{assert_outcome, assert_sound};
+use super::tests::{assert_outcome, assert_sound, raw};
+use super::work::{VClass, Work};
 use super::*;
 use glam::DVec3;
 
@@ -479,7 +480,90 @@ fn target_merge_refusals() {
         .find_map(|(a, b)| (a == corner).then_some(b).or((b == corner).then_some(a)))
         .unwrap();
     let r = target_merge(&c, corner, nb, &TargetMergeParams::default());
-    assert!(r.unwrap_err().reason.contains("corner"));
+    assert!(r.unwrap_err().reason.contains("Protect corners"));
+}
+
+/// With "Protect corners" off a corner merges into any neighbour, along a
+/// cube edge or across a side, and the neighbour becomes the pinned corner.
+#[test]
+fn target_merge_of_a_corner_when_not_protected() {
+    let c = cube(4, 1.0);
+    let p = TargetMergeParams {
+        protect_corners: false,
+        ..Default::default()
+    };
+    let corner = c.pinned.iter().position(|&p| p).unwrap() as u32;
+    let nbs: Vec<u32> = c
+        .edges()
+        .into_iter()
+        .filter_map(|(a, b)| (a == corner).then_some(b).or((b == corner).then_some(a)))
+        .collect();
+    assert_eq!(nbs.len(), 3);
+    for nb in nbs {
+        let r = target_merge(&c, corner, nb, &p).unwrap();
+        // (Not `assert_outcome`: that requires pinned vertices to stay.)
+        assert!(r.mesh.issues().is_empty(), "{:?}", r.mesh.issues());
+        assert!(r.mesh.flipped_polygons().is_empty());
+        assert_eq!(c.topology(), r.mesh.topology());
+        assert_eq!(r.vertex_map[corner as usize], None, "merged away");
+        let t = r.vertex_map[nb as usize].unwrap() as usize;
+        assert_eq!(r.mesh.positions[t], c.positions[nb as usize]);
+        assert!(r.mesh.pinned[t], "the target is the corner now");
+        assert_eq!(
+            r.mesh.pinned.iter().filter(|&&x| x).count(),
+            c.pinned.iter().filter(|&&x| x).count()
+        );
+    }
+}
+
+fn hard_fan(hard: &[(u32, u32)]) -> EditMesh {
+    let mut pts = vec![DVec3::ZERO];
+    pts.extend((0..6).map(|i| {
+        let a = i as f64 * std::f64::consts::FRAC_PI_3;
+        DVec3::new(a.cos(), a.sin(), 0.0)
+    }));
+    let polys = (0..6u32).map(|i| vec![0, 1 + i, 1 + (i + 1) % 6]).collect();
+    let mut m = raw(pts, polys);
+    m.pinned[0] = true;
+    let flags = EdgeFlags {
+        hard: true,
+        ..EdgeFlags::NONE
+    };
+    let mut flagged: Vec<FlaggedEdge> = hard
+        .iter()
+        .map(|&(a, b)| FlaggedEdge {
+            a: a.min(b),
+            b: a.max(b),
+            flags,
+        })
+        .collect();
+    flagged.sort_by_key(|e| (e.a, e.b));
+    m.flagged = flagged;
+    m
+}
+
+/// An unprotected corner still can't fold feature edges onto each other: a
+/// fan of six triangles round a pinned centre, with hard edges.
+#[test]
+fn unprotected_corner_merge_never_folds_feature_edges() {
+    let p = TargetMergeParams {
+        protect_corners: false,
+        ..Default::default()
+    };
+    // A hard triangle 0-1-2: merging along it would leave a loop of two.
+    let m = hard_fan(&[(0, 1), (0, 2), (1, 2)]);
+    for to in [1, 2] {
+        let e = target_merge(&m, 0, to, &p).unwrap_err();
+        assert!(e.reason.contains("fold"), "{}", e.reason);
+    }
+    // Off the loop the centre merges like any vertex.
+    assert!(target_merge(&m, 0, 4, &p).is_ok());
+    // A hard loop 0-1-2-3: merging across its unmarked diagonal 0-2 would
+    // fold 0-1 onto 2-1 and 0-3 onto 2-3.
+    let m = hard_fan(&[(0, 1), (1, 2), (2, 3), (3, 0)]);
+    let e = target_merge(&m, 0, 2, &p).unwrap_err();
+    assert!(e.reason.contains("fold"), "{}", e.reason);
+    assert!(target_merge(&m, 0, 5, &p).is_ok());
 }
 
 /// A 4 × 4 plate slit along row 2 from the left border to x = 2: the
@@ -715,4 +799,24 @@ fn stay_on_surface_never_reverses_a_polygon_in_steps() {
     assert!(n(&s.mesh).dot(n(&out.mesh)) > 0.0, "{:?}", s.mesh.positions);
     assert_eq!(s.mesh.positions[1], b1, "B alone keeps the orientation");
     assert_eq!(s.mesh.positions[2], c0, "C after B would reverse it");
+}
+
+#[test]
+fn slide_candidates_follow_the_feature_rules() {
+    let c = cube(4, 1.0);
+    let corner = c.pinned.iter().position(|&p| p).unwrap() as u32;
+    let w = Work::new(&c, Preserve::default().mask());
+    let on_edge = (0..c.positions.len() as u32)
+        .find(|&v| matches!(w.vclass(v), VClass::Curve(_)))
+        .unwrap();
+    let free = (0..c.positions.len() as u32)
+        .find(|&v| w.vclass(v) == VClass::Free)
+        .unwrap();
+    let r = slide_candidates(&c, &[free, on_edge, corner, free], Preserve::default()).unwrap();
+    let of = |v: u32| &r.iter().find(|x| x.0 == v).unwrap().1;
+    assert_eq!(r.len(), 3, "duplicates are dropped");
+    assert!(of(corner).is_empty());
+    assert_eq!(of(on_edge).len(), 2);
+    assert_eq!(of(free).len(), 4);
+    assert!(slide_candidates(&c, &[9999], Preserve::default()).is_err());
 }

@@ -148,6 +148,8 @@ pub enum ResampleBy {
 pub struct MeshParams {
     /// Vertices on CAD and hard edges move only along them.
     pub keep_features: bool,
+    /// Target Merge refuses to merge a corner away.
+    pub protect_corners: bool,
     /// "Stay on CAD surface" per move tool (`MeshTool::MOVE` order).
     pub stay: [bool; 4],
     pub vslide_factor: f64,
@@ -179,6 +181,7 @@ impl Default for MeshParams {
     fn default() -> Self {
         MeshParams {
             keep_features: true,
+            protect_corners: false,
             stay: [false; 4],
             vslide_factor: 0.5,
             vslide_even: false,
@@ -278,7 +281,17 @@ pub struct SlideDrag {
     pub started: bool,
     /// The factor last applied.
     pub factor: Option<f64>,
+    /// Vertex Slide: the vertex under the pointer when the drag began. It
+    /// slides alone, unless it is one of several selected vertices.
+    pub grab: Option<(BodyId, u32)>,
+    /// Vertex Slide: per body, the sliding vertices with the neighbours
+    /// each may slide towards. The drag direction picks among them, anew
+    /// on every move.
+    pub cands: Vec<(BodyId, SlideCands)>,
 }
+
+/// Sliding vertices of one body, each with its allowed neighbours.
+pub type SlideCands = Vec<(u32, Vec<u32>)>;
 
 #[derive(Default)]
 pub struct MeshState {
@@ -738,12 +751,23 @@ impl AppState {
         if matches!(self.mm.tool, MeshTool::VertexSlide | MeshTool::EdgeSlide) {
             if resp.drag_started_by(egui::PointerButton::Primary) && !nav_primary {
                 let start = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
+                let grab = match self.pick_at(start, Mode::Vertex) {
+                    Some(h @ Hover::Vert(_)) if self.mm.tool == MeshTool::VertexSlide => {
+                        match self.pick_of_hover(h) {
+                            Some(Pick::Vert(b, v)) => Some((b, v)),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
                 self.mm.slide = Some(SlideDrag {
                     start,
                     pos: None,
                     neg: None,
                     started: false,
                     factor: None,
+                    grab,
+                    cands: Vec::new(),
                 });
                 return true;
             }
@@ -1006,6 +1030,7 @@ impl AppState {
                     to,
                     &me::TargetMergeParams {
                         preserve,
+                        protect_corners: self.mm.params.protect_corners,
                         ..Default::default()
                     },
                 )?
@@ -1297,17 +1322,47 @@ impl AppState {
             if d.length() < 4.0 {
                 return;
             }
-            let Some((op, pos, neg)) = self.slide_setup(vec2(d.x, d.y)) else {
+            let Some((op, pos, neg, cands)) = self.slide_setup(vec2(d.x, d.y), drag.grab) else {
                 self.mm.slide = None;
                 return;
             };
             drag.pos = pos;
             drag.neg = neg;
+            drag.cands = cands;
             drag.started = true;
             self.mm.slide = Some(drag.clone());
             self.mm.last = Some(op);
         }
         let dd = DVec2::new(d.x as f64, d.y as f64);
+        // Vertex Slide follows the pointer: dragging another way slides
+        // along another edge, from where the vertices started.
+        if self.mm.tool == MeshTool::VertexSlide
+            && d.length() >= 4.0
+            && let Some(mut op) = self.mm.last.clone()
+        {
+            let mut changed = false;
+            let (mut acc, mut n) = (DVec2::ZERO, 0.0);
+            for (b, m, _, input) in op.bodies.iter_mut() {
+                let Input::Toward(cur) = input else { continue };
+                let Some((_, cands)) = drag.cands.iter().find(|c| c.0 == *b) else {
+                    continue;
+                };
+                let pairs = self.slide_pairs(*b, m, cands, dd, cur);
+                if !pairs.is_empty() && pairs != *cur {
+                    *cur = pairs;
+                    changed = true;
+                }
+                if let Some(s) = self.slide_screen(*b, m, cur) {
+                    acc += s;
+                    n += 1.0;
+                }
+            }
+            if changed {
+                drag.pos = (n > 0.0).then(|| acc / n);
+                drag.factor = None;
+                self.mm.last = Some(op);
+            }
+        }
         let along = |v: Option<DVec2>| {
             v.filter(|v| v.length_squared() > 1e-6)
                 .map(|v| dd.dot(v) / v.length_squared())
@@ -1357,9 +1412,37 @@ impl AppState {
 
     /// Start a slide drag: the edges each vertex slides along, and the
     /// screen vectors that turn the drag into a factor.
-    fn slide_setup(&mut self, drag: egui::Vec2) -> Option<(LastOp, Option<DVec2>, Option<DVec2>)> {
+    #[allow(clippy::type_complexity)]
+    fn slide_setup(
+        &mut self,
+        drag: egui::Vec2,
+        grab: Option<(BodyId, u32)>,
+    ) -> Option<(
+        LastOp,
+        Option<DVec2>,
+        Option<DVec2>,
+        Vec<(BodyId, SlideCands)>,
+    )> {
         let t = self.mm.tool;
-        let inputs = match self.mesh_inputs(t) {
+        // A drag that starts on a vertex slides that vertex alone, unless
+        // it is one of several selected vertices (then they all slide).
+        let alone = grab.filter(|(b, v)| {
+            let sel = self.mesh_sel_verts();
+            let several = sel.values().map(Vec::len).sum::<usize>() > 1;
+            !(self.mode == Mode::Vertex && several && sel.get(b).is_some_and(|s| s.contains(v)))
+        });
+        let inputs = match alone {
+            Some((b, v)) => {
+                if self.mode == Mode::Vertex {
+                    self.sel.clear_mode(self.mode);
+                    self.sel.verts.insert(VertSel::Index(b, v));
+                    self.on_selection_changed();
+                }
+                Ok(vec![(b, Input::Vertices(vec![v]))])
+            }
+            None => self.mesh_inputs(t),
+        };
+        let inputs = match inputs {
             Ok(i) => i,
             Err(e) => {
                 self.toast(ToastKind::Info, e);
@@ -1367,27 +1450,9 @@ impl AppState {
             }
         };
         let inputs = self.unlocked_inputs(inputs)?;
-        let cam = self.camera_matrices();
         let preserve = self.mm.params.preserve();
-        let doc = self.doc.scene.as_ref()?.doc().clone();
-        // Screen vector of a set of [from, to] pairs in a body.
-        let screen = |b: BodyId, m: &EditMesh, pairs: &[[u32; 2]]| -> Option<DVec2> {
-            let xf = doc.body(b)?.transform;
-            let mut acc = DVec2::ZERO;
-            let mut n = 0.0;
-            for [v, w] in pairs {
-                let a = cam
-                    .project(xf.transform_point3(m.positions[*v as usize]))?
-                    .0;
-                let c = cam
-                    .project(xf.transform_point3(m.positions[*w as usize]))?
-                    .0;
-                acc += c - a;
-                n += 1.0;
-            }
-            (n > 0.0).then(|| acc / n)
-        };
         let mut bodies = Vec::new();
+        let mut cands = Vec::new();
         let (mut pos, mut neg) = (DVec2::ZERO, DVec2::ZERO);
         let (mut np, mut nn) = (0.0, 0.0);
         for (b, input) in inputs {
@@ -1395,32 +1460,26 @@ impl AppState {
             let had = self.doc.scene.as_ref().is_some_and(|s| s.has_mesh_edits(b));
             match (&input, t) {
                 (Input::Vertices(vs), MeshTool::VertexSlide) => {
-                    // The drag direction in the body's space picks each
-                    // vertex's edge.
-                    let xf = doc.body(b)?.transform;
-                    let dir_world = self.view.camera.right() * drag.x as f64
-                        - self.view.camera.cam_up() * drag.y as f64;
-                    let dir = xf.inverse().transform_vector3(dir_world);
-                    let plan = me::SlidePlan::new(
-                        &m,
-                        &me::SlideEdge::Direction {
-                            vertices: vs.clone(),
-                            dir,
-                        },
-                        preserve,
-                        60.0,
-                    );
-                    let pairs: Vec<[u32; 2]> = match plan {
-                        Ok(p) => p.moves().iter().map(|mv| [mv.vertex, mv.toward]).collect(),
+                    // The drag direction on screen picks each vertex's
+                    // edge among the ones it may slide along.
+                    let c = match me::slide_candidates(&m, vs, preserve) {
+                        Ok(c) => c,
                         Err(r) => {
                             self.toast(ToastKind::Warn, r.reason);
                             continue;
                         }
                     };
-                    if let Some(s) = screen(b, &m, &pairs) {
+                    let dd = DVec2::new(drag.x as f64, drag.y as f64);
+                    let pairs = self.slide_pairs(b, &m, &c, dd, &[]);
+                    if pairs.is_empty() {
+                        self.toast(ToastKind::Warn, S::TOAST_MESH_SLIDE_NOTHING);
+                        continue;
+                    }
+                    if let Some(s) = self.slide_screen(b, &m, &pairs) {
                         pos += s;
                         np += 1.0;
                     }
+                    cands.push((b, c));
                     bodies.push((b, m, had, Input::Toward(pairs)));
                 }
                 (Input::Edges(es), MeshTool::EdgeSlide) => {
@@ -1429,7 +1488,7 @@ impl AppState {
                         [(true, &mut pos, &mut np), (false, &mut neg, &mut nn)]
                     {
                         if let Ok(c) = me::edge_slide_cross(&m, &sel, preserve, positive)
-                            && let Some(s) = screen(b, &m, &c)
+                            && let Some(s) = self.slide_screen(b, &m, &c)
                         {
                             *acc += s;
                             *n += 1.0;
@@ -1454,7 +1513,68 @@ impl AppState {
             op,
             (np > 0.0).then(|| pos / np),
             (nn > 0.0).then(|| neg / nn),
+            cands,
         ))
+    }
+
+    /// Mean screen vector of `[from, to]` vertex pairs of a body's mesh.
+    fn slide_screen(&self, b: BodyId, m: &EditMesh, pairs: &[[u32; 2]]) -> Option<DVec2> {
+        let xf = self.doc.scene.as_ref()?.doc().body(b)?.transform;
+        let cam = self.camera_matrices();
+        let mut acc = DVec2::ZERO;
+        for [v, w] in pairs {
+            let a = cam
+                .project(xf.transform_point3(m.positions[*v as usize]))?
+                .0;
+            let c = cam
+                .project(xf.transform_point3(m.positions[*w as usize]))?
+                .0;
+            acc += c - a;
+        }
+        (!pairs.is_empty()).then(|| acc / pairs.len() as f64)
+    }
+
+    /// Vertex Slide: the edge each vertex slides along for a drag of
+    /// `drag` pixels: of the neighbours it may slide towards, the one whose
+    /// edge points most nearly that way on screen. A vertex keeps its edge
+    /// from `current` unless another one fits clearly better, so the choice
+    /// doesn't flicker between two edges. Edges to other sliding vertices
+    /// and edges seen end-on are not candidates.
+    fn slide_pairs(
+        &self,
+        b: BodyId,
+        m: &EditMesh,
+        cands: &SlideCands,
+        drag: DVec2,
+        current: &[[u32; 2]],
+    ) -> Vec<[u32; 2]> {
+        const KEEP: f64 = 0.08;
+        let dir = drag.normalize_or_zero();
+        let sliding: BTreeSet<u32> = cands.iter().map(|c| c.0).collect();
+        let mut out = Vec::new();
+        for (v, ns) in cands {
+            let now = current.iter().find(|p| p[0] == *v).map(|p| p[1]);
+            let mut best: Option<(f64, u32)> = None;
+            for &y in ns {
+                if sliding.contains(&y) {
+                    continue;
+                }
+                let Some(s) = self.slide_screen(b, m, &[[*v, y]]) else {
+                    continue;
+                };
+                if s.length() < 1.0 {
+                    continue;
+                }
+                let score = s.normalize().dot(dir) + if now == Some(y) { KEEP } else { 0.0 };
+                if best.is_none_or(|x| score > x.0) {
+                    best = Some((score, y));
+                }
+            }
+            if let Some((_, y)) = best {
+                out.push([*v, y]);
+            }
+        }
+        out
     }
 
     /// Esc in mesh mode: a slide drag, then the first Target Merge pick,
@@ -1998,6 +2118,10 @@ impl AppState {
             }
             kit::checkbox(ui, &mut p.keep_features, S::MESH_KEEP_FEATURES)
                 .on_hover_text(S::MESH_KEEP_FEATURES_TIP);
+            if t == MeshTool::TargetMerge {
+                kit::checkbox(ui, &mut p.protect_corners, S::MESH_PROTECT_CORNERS)
+                    .on_hover_text(S::MESH_PROTECT_CORNERS_TIP);
+            }
             if t.instant() || matches!(t, MeshTool::VertexSlide | MeshTool::EdgeSlide) {
                 ui.add_space(2.0);
                 ui.label(RichText::new(S::MESH_LIVE_NOTE).small().color(pal.text_dim));

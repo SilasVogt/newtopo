@@ -101,6 +101,8 @@ pub struct IsoPreview {
     pub value: f64,
     pub seed: f64,
     pub pts: Vec<Vec<Vec3>>,
+    /// The vertex or edge midpoint the line snapped to, if any.
+    pub snap: Option<Vec3>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -644,8 +646,59 @@ impl AppState {
         };
     }
 
+    /// Iso snapping (SPEC §6.5): the vertex under the pointer, or the
+    /// midpoint of the edge under it, if it lies on this face. The line
+    /// then runs exactly through it.
+    fn iso_snap(&self, body: BodyId, face: FaceId) -> Option<DVec3> {
+        if !self.tool.snap {
+            return None;
+        }
+        let at = self.ui_pointer?;
+        let cam = self.camera_matrices();
+        let local = self.local(at);
+        let mut cand: Vec<DVec3> = Vec::new();
+        if let Some(Hover::Vert(i)) = self.pick_at(at, Mode::Vertex)
+            && self.vd.verts[i].body == body
+        {
+            cand.push(self.vd.verts[i].pos.as_dvec3());
+        }
+        if let Some(Hover::Edge(i, _)) = self.pick_at(at, Mode::Edge)
+            && self.vd.edges[i].body == body
+            && let Some(mid) = path_midpoint(&self.vd.edges[i].path)
+            && cam
+                .project(mid)
+                .is_some_and(|(s, _)| (s - local).length() < 10.0)
+        {
+            cand.push(mid);
+        }
+        // Only points on this face: the kernel's closest point on the face
+        // must be the point itself, as far as the screen can tell. The
+        // candidates are display data (f32 positions, an edge midpoint on
+        // the drawn polyline, which sags off a curved face), so the snap
+        // goes to the closest point on the face, if that is the same spot
+        // on screen and near in space.
+        let scene = self.doc.scene.as_ref()?;
+        let kb = self.kbody(body)?;
+        let m = self.body_transform(body)?;
+        let k = scene.kernel.clone();
+        let near = self.scene_sphere().1 * 2e-3 + 1e-9;
+        cand.into_iter().find_map(|w| {
+            let bp = self.to_body(body, w)?;
+            let (_, q) = guard(|| k.project_to_face(kb, face, &[bp]))
+                .ok()
+                .and_then(Result::ok)
+                .and_then(|r| r.first().copied().flatten())?;
+            let on = m.transform_point3(q);
+            let (sw, _) = cam.project(w)?;
+            let (so, _) = cam.project(on)?;
+            (on.distance(w) <= near && (sw - so).length() <= 1.5).then_some(on)
+        })
+    }
+
     fn iso_preview_for(&mut self, f: FaceRef, p: DVec3) -> Option<IsoPreview> {
         let (body, face) = (BodyId(f.body), FaceId(f.face));
+        let snap = self.iso_snap(body, face);
+        let p = snap.unwrap_or(p);
         let uv = self.face_uv(body, face, p)?;
         let m = self.body_transform(body)?;
         let dir = self.tool.iso_dir.core();
@@ -682,6 +735,7 @@ impl AppState {
             value,
             seed,
             pts,
+            snap: snap.map(|s| s.as_vec3()),
         })
     }
 
@@ -1011,6 +1065,9 @@ impl AppState {
                     for piece in &p.pts {
                         o.add_polyline(piece, col, 2.4);
                     }
+                    if let Some(at) = p.snap {
+                        o.add_point(at, c.hover, 10.0);
+                    }
                 }
             }
             Tool::Cut => {
@@ -1049,6 +1106,23 @@ impl AppState {
             _ => {}
         }
     }
+}
+
+/// The point halfway along a polyline, by length.
+fn path_midpoint(path: &[Vec3]) -> Option<DVec3> {
+    let len: f32 = path.windows(2).map(|w| w[0].distance(w[1])).sum();
+    if path.len() < 2 || len <= 0.0 {
+        return None;
+    }
+    let mut left = len * 0.5;
+    for w in path.windows(2) {
+        let d = w[0].distance(w[1]);
+        if d >= left {
+            return Some(w[0].lerp(w[1], left / d.max(f32::MIN_POSITIVE)).as_dvec3());
+        }
+        left -= d;
+    }
+    path.last().map(|p| p.as_dvec3())
 }
 
 #[cfg(test)]

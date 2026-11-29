@@ -390,6 +390,10 @@ pub const MESH_STAY_TIP: &str = "Put moved vertices back on the nearest point of
 pub const MESH_KEEP_FEATURES: &str = "Keep CAD and hard edges";
 pub const MESH_KEEP_FEATURES_TIP: &str =
     "Vertices on CAD and hard edges only move or merge along them";
+pub const TOAST_MESH_SLIDE_NOTHING: &str = "Nothing can slide here: a corner stays, and a vertex on a CAD or hard edge slides only along it (switch off \"Keep CAD and hard edges\" to free it)";
+pub const MESH_PROTECT_CORNERS: &str = "Protect corners";
+pub const MESH_PROTECT_CORNERS_TIP: &str =
+    "Refuse to merge away a corner of the object (where CAD or hard edges end or meet)";
 pub const MESH_LIVE_NOTE: &str =
     "Changing a value redoes the last edit with it (still one undo step).";
 pub const HINT_MESH_SELECT: &str = "Alt-click an edge for its loop · Ctrl-click for the shortest path · Shift-click adds or removes · values update live";

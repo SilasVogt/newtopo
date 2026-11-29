@@ -1573,6 +1573,240 @@ fn an_unchanged_first_edit_stores_nothing() {
     assert!(!h.app.st.doc.is_dirty());
 }
 
+/// Iso with Snap on: near an existing vertex the line runs exactly through
+/// it, in either direction; with Snap off it runs through the pointer.
+#[test]
+fn iso_snaps_to_an_existing_vertex() {
+    use crate::tools::{IsoDirSel, Tool};
+    let (mut h, _) = mesh_harness(false);
+    h.app.st.activate_tool(Tool::Iso);
+    h.app.st.tool.snap = true;
+    let cam = h.app.st.camera_matrices();
+    let visible: Vec<glam::Vec3> = {
+        let vd = &h.app.st.vd;
+        vd.verts
+            .iter()
+            .filter(|x| vd.pick.is_visible(&cam, x.pos.as_dvec3(), 0.1))
+            .map(|x| x.pos)
+            .collect()
+    };
+    let gap = |h: &Harness, v: glam::Vec3| {
+        let p = h.app.st.tool.iso_preview.as_ref().expect("a preview");
+        p.pts
+            .iter()
+            .flat_map(|l| l.windows(2))
+            .map(|w| {
+                let (a, d) = (w[0], w[1] - w[0]);
+                let t = ((v - a).dot(d) / d.length_squared().max(1e-12)).clamp(0.0, 1.0);
+                (a + d * t).distance(v)
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
+    // A vertex inside a face: lines in both directions run through it.
+    let mut found = None;
+    for v in visible {
+        let at = h.screen_of(v) + vec2(4.0, 3.0);
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.frames(2);
+        let both = [IsoDirSel::U, IsoDirSel::V].into_iter().all(|dir| {
+            h.app.st.tool.iso_dir = dir;
+            h.app.st.on_hover_changed();
+            h.app
+                .st
+                .tool
+                .iso_preview
+                .as_ref()
+                .is_some_and(|p| p.snap.is_some() && !p.pts.is_empty())
+        });
+        if both {
+            found = Some(v);
+            break;
+        }
+    }
+    let v = found.expect("a vertex inside a face");
+    for dir in [IsoDirSel::U, IsoDirSel::V] {
+        h.app.st.tool.iso_dir = dir;
+        h.app.st.on_hover_changed();
+        let p = h.app.st.tool.iso_preview.as_ref().expect("a preview");
+        assert!(p.snap.is_some_and(|s| s.distance(v) < 1e-4), "{:?}", p.snap);
+        assert!(gap(&h, v) < 1e-3, "through the vertex: {}", gap(&h, v));
+    }
+    // Toggling Snap refreshes the preview at once, pointer still.
+    h.app.st.run(Cmd::Snap);
+    assert!(!h.app.st.tool.snap);
+    assert!(h.app.st.tool.iso_preview.as_ref().unwrap().snap.is_none());
+    h.app.st.run(Cmd::Snap);
+    assert!(h.app.st.tool.iso_preview.as_ref().unwrap().snap.is_some());
+    h.app.st.tool.snap = false;
+    let mut far = 0.0f32;
+    for dir in [IsoDirSel::U, IsoDirSel::V] {
+        h.app.st.tool.iso_dir = dir;
+        h.app.st.on_hover_changed();
+        assert!(h.app.st.tool.iso_preview.as_ref().unwrap().snap.is_none());
+        far = far.max(gap(&h, v));
+    }
+    assert!(
+        far > 1e-2,
+        "without snap the line follows the pointer: {far}"
+    );
+}
+
+/// Snap also takes the midpoint of an edge of a curved face, and the snap
+/// point lies on the face. (On this circle the midpoint of the drawn
+/// polyline is one of its samples, so the sag of a midpoint between two
+/// samples is not exercised here.)
+#[test]
+fn iso_snaps_to_the_midpoint_of_a_curved_edge() {
+    use crate::tools::Tool;
+    let (r, height) = (20.0, 30.0);
+    let mut found = None;
+    for turn in 0..8 {
+        let mut h = Harness::new(false);
+        let k = std::sync::Arc::new(newtopo_kernel::mock::MockKernel::new());
+        let mut s = newtopo_core::scene::Scene::new(k);
+        let body = newtopo_kernel::mock::MockBody::cylinder_with_seam(
+            r,
+            height,
+            turn as f64 * std::f64::consts::FRAC_PI_4,
+        );
+        s.add_body(
+            &body.to_brep_bytes(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        h.app.st.doc.set_scene(s, None);
+        h.frames(3);
+        h.app.st.activate_tool(Tool::Iso);
+        h.app.st.tool.snap = true;
+        let cam = h.app.st.camera_matrices();
+        // Midpoints of the two rim circles (half way round from the seam).
+        let mids: Vec<glam::Vec3> = h
+            .app
+            .st
+            .vd
+            .edges
+            .iter()
+            .filter(|e| e.path.len() > 8)
+            .map(|e| e.path[e.path.len() / 2])
+            .filter(|p| h.app.st.vd.pick.is_visible(&cam, p.as_dvec3(), 0.1))
+            .collect();
+        for mid in mids {
+            // A little way onto the side face.
+            let dz = if mid.z > height as f32 * 0.5 {
+                -1.0
+            } else {
+                1.0
+            };
+            let at = h.screen_of(mid + glam::Vec3::Z * dz);
+            h.frame(vec![Event::PointerMoved(at)]);
+            h.frames(2);
+            h.app.st.on_hover_changed();
+            if let Some(p) = h.app.st.tool.iso_preview.as_ref()
+                && let Some(snap) = p.snap
+                && snap.distance(mid) < 1.0
+            {
+                found = Some(snap);
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let snap = found.expect("a snap to a rim midpoint");
+    let off = (snap.truncate().length() - r as f32).abs();
+    assert!(off < 1e-4, "on the cylinder: {off}");
+}
+
+/// A Vertex Slide drag that starts on a vertex slides that vertex alone,
+/// whatever is selected, along the edge the drag points along; dragging
+/// another way slides it along another edge from where it started. One
+/// undo step.
+#[test]
+fn vertex_slide_grabs_one_vertex_and_follows_the_drag() {
+    use crate::selection::VertSel;
+    use newtopo_core::meshedit as me;
+    let (mut h, b) = mesh_harness(false);
+    enter_mesh(&mut h);
+    // An edge loop is selected (edge mode): the drag must not slide it.
+    select_loop(&mut h);
+    h.app
+        .st
+        .mesh_pick_tool(crate::meshmode::MeshTool::VertexSlide);
+    let m = mesh_of(&h, b).unwrap_or_else(|| h.app.st.mm.meshes[&b].clone());
+    let cam = h.app.st.camera_matrices();
+    let st = &h.app.st;
+    // A visible vertex with two allowed edges that differ clearly on screen.
+    let mut found = None;
+    for (i, vv) in st.vd.verts.iter().enumerate() {
+        let VertSel::Index(_, v) = vv.sel else {
+            continue;
+        };
+        if !st.vd.pick.is_visible(&cam, vv.pos.as_dvec3(), 0.1) {
+            continue;
+        }
+        let c = me::slide_candidates(&m, &[v], me::Preserve::default()).unwrap();
+        let ns = &c[0].1;
+        let at = h.screen_of(vv.pos);
+        let scr = |n: u32| h.screen_of(m.positions[n as usize].as_vec3()) - at;
+        for &n1 in ns {
+            for &n2 in ns {
+                let (s1, s2) = (scr(n1), scr(n2));
+                if s1.length() > 14.0
+                    && s2.length() > 14.0
+                    && s1.normalized().dot(s2.normalized()).abs() < 0.75
+                {
+                    found = Some((i, v, n1, n2, at, s1, s2));
+                }
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let (_, v, n1, n2, at, s1, s2) = found.expect("a vertex to slide");
+    let on_edge = |h: &Harness, n: u32| {
+        let now = mesh_of(h, b).unwrap();
+        let moved: Vec<usize> = (0..m.positions.len())
+            .filter(|&i| now.positions[i] != m.positions[i])
+            .collect();
+        assert_eq!(moved, vec![v as usize], "only the grabbed vertex moves");
+        let (a, c, p) = (
+            m.positions[v as usize],
+            m.positions[n as usize],
+            now.positions[v as usize],
+        );
+        let t = (p - a).dot(c - a) / (c - a).length_squared();
+        assert!(t > 0.2 && t < 0.9, "partway along the edge: {t}");
+        assert!((a + (c - a) * t).distance(p) < 1e-9, "on the edge");
+    };
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.frame(vec![Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    }]);
+    for k in 1..=6 {
+        h.frame(vec![Event::PointerMoved(at + s1 * (0.1 * k as f32))]);
+    }
+    on_edge(&h, n1);
+    // The other way: along the other edge, from the start.
+    for k in 1..=6 {
+        h.frame(vec![Event::PointerMoved(at + s2 * (0.1 * k as f32))]);
+    }
+    on_edge(&h, n2);
+    h.frame(vec![Event::PointerButton {
+        pos: at + s2 * 0.6,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    on_edge(&h, n2);
+    h.app.st.run(Cmd::Undo);
+    assert!(!has_edits(&h, b), "the whole drag was one undo step");
+}
+
 /// Undo during a slide drag: the drag ends; moving on doesn't edit from
 /// the stale starting meshes (which would bring back what was undone and
 /// drop the redo history).
