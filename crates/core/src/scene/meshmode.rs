@@ -263,10 +263,10 @@ impl Scene {
         if let Some((k, o)) = self.mesh_outputs.get(&body)
             && Arc::ptr_eq(k, &m)
         {
-            return Some(o.clone());
+            return Some((**o).clone());
         }
         let o = m.to_output();
-        self.mesh_outputs.insert(body, (m, o.clone()));
+        self.mesh_outputs.insert(body, (m, Arc::new(o.clone())));
         Some(o)
     }
 

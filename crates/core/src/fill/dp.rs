@@ -58,6 +58,7 @@ pub fn dp_fill(uv: &[DVec2], sc: &Scorer, area_eps: f64) -> Option<Vec<Vec<u32>>
         best[at(i, i + 1)] = Some((0, 0.0));
     }
     for d in 2..n {
+        crate::cancel::check();
         for i in 0..n - d {
             let j = i + d;
             if !valid[at(i, j)] {

@@ -28,6 +28,7 @@ use crate::toasts::ToastKind;
 use crate::viewport::Hover;
 use egui::{Color32, Pos2, RichText, Stroke, Ui, vec2};
 use glam::{DVec2, DVec3};
+use newtopo_core::Scene;
 use newtopo_core::meshedit::{self as me, EditMesh, EditOutcome};
 use newtopo_core::ops::Refusal;
 use newtopo_kernel::{BodyId, FaceId};
@@ -336,6 +337,9 @@ pub struct MeshState {
     pub preview_note: Option<String>,
     /// The selection when the preview opened; Discard puts it back.
     pub preview_sel: Option<Selection>,
+    /// The tool values that computed what is shown (a cancelled redo with
+    /// new values puts the panel back to them).
+    pub shown_params: Option<MeshParams>,
     /// Tools whose edits the open preview holds: the problem report logs
     /// them when the preview is applied (a discarded edit never happened).
     pub preview_log: Vec<&'static str>,
@@ -350,7 +354,7 @@ impl AppState {
 
     /// Switch editing mode (the top-bar control, `M`).
     pub fn request_edit_mode(&mut self, m: EditMode) {
-        if m == self.edit {
+        if m == self.edit || self.refuse_unless_kernel_free() {
             return;
         }
         match m {
@@ -389,6 +393,7 @@ impl AppState {
     }
 
     fn enter_mesh_mode(&mut self) {
+        self.compute.drop_iso();
         self.mm.warned = true;
         self.edit = EditMode::Mesh;
         std::mem::swap(&mut self.sel, &mut self.mm.other_sel);
@@ -437,6 +442,11 @@ impl AppState {
     /// edit) loses its mesh-mode selection, whose indices no longer fit.
     pub fn ensure_meshes(&mut self) {
         if self.mm.meshes_rev == Some(self.doc.revision) {
+            return;
+        }
+        // Baking evaluates, which asks the CAD kernel (SPEC §5.12); the
+        // document can't change meanwhile, so this is only a later bake.
+        if !self.compute.kernel_free() {
             return;
         }
         self.mm.meshes_rev = Some(self.doc.revision);
@@ -788,6 +798,11 @@ impl AppState {
         // Slide drags.
         if matches!(self.mm.tool, MeshTool::VertexSlide | MeshTool::EdgeSlide) {
             if resp.drag_started_by(egui::PointerButton::Primary) && !nav_primary {
+                // A slide edits the mesh here, now: not while the kernel
+                // may be held (nothing of the drag is set up then).
+                if self.refuse_unless_kernel_free() {
+                    return true;
+                }
                 let start = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
                 let grab = match self.pick_at(start, Mode::Vertex) {
                     Some(h @ Hover::Vert(_)) if self.mm.tool == MeshTool::VertexSlide => {
@@ -846,6 +861,10 @@ impl AppState {
             if let Some(Hover::Vert(i)) = self.hover
                 && let Some(Pick::Vert(b, v)) = self.pick_of_hover(Hover::Vert(i))
             {
+                // The first pick stays while the merge would be refused.
+                if self.refuse_unless_kernel_free() {
+                    return true;
+                }
                 match self.mm.merge_from {
                     Some((fb, f)) if fb == b && f != v => {
                         self.mm.merge_from = None;
@@ -984,182 +1003,253 @@ impl AppState {
         }
         Some(out)
     }
+}
 
-    /// Run `t` once on one body's mesh (pure, plus the projection back to
-    /// the CAD surface when asked).
-    fn mesh_compute(
-        &self,
-        t: MeshTool,
-        b: BodyId,
-        m: &EditMesh,
-        input: &Input,
-    ) -> Result<EditOutcome, Refusal> {
-        #[cfg(test)]
-        if COMPUTE_PANICS.get() {
-            panic!("test: mesh computation failed");
+/// Where a mesh tool's results are stored: here on the UI thread (the
+/// direct tools), or already on the worker's fork (the tools with values:
+/// the fork with the store's result and whether the preview it opened
+/// stayed empty), or nowhere (nothing to store).
+enum Store {
+    Here,
+    Done(Box<Scene>, Result<bool, Refusal>, bool),
+    Nothing,
+}
+
+/// What a mesh tool's run on every body gave: the meshes to store, each
+/// body's result, the refusals, and whether one failed (a caught panic,
+/// whose record is in `failures`).
+#[derive(Default)]
+struct MeshWork {
+    changes: Vec<(BodyId, Option<EditMesh>)>,
+    results: Vec<(BodyId, EditOutcome)>,
+    refusals: Vec<String>,
+    failed: bool,
+    failures: Vec<crate::report::crash::Failure>,
+}
+
+/// Run `op`'s tool on every body it holds (pure, plus the projection back
+/// to the CAD surface through `scene` when asked). `amend`: a redo, whose
+/// refused or failed bodies go back to their starting meshes. Runs on the
+/// UI thread or a worker; a cancel unwinds through it.
+fn mesh_work(
+    op: &LastOp,
+    params: &MeshParams,
+    amend: bool,
+    scene: Option<&Scene>,
+    panics: bool,
+) -> MeshWork {
+    let mut w = MeshWork::default();
+    for (b, m, had, input) in &op.bodies {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if panics {
+                panic!("test: mesh computation failed");
+            }
+            mesh_compute(params, op.tool, *b, m, input, scene)
+        }));
+        match r {
+            Ok(Ok(out)) => {
+                w.changes.push((*b, Some(out.mesh.clone())));
+                w.results.push((*b, out));
+            }
+            Ok(Err(r)) => {
+                w.refusals.push(r.reason);
+                // A redo that is refused puts the body back as it was.
+                if amend {
+                    w.changes.push((*b, had.then(|| (**m).clone())));
+                }
+            }
+            Err(e) => {
+                let e = newtopo_core::cancel::resume_if_cancel(e);
+                let msg = e
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_else(|| "engine error".into());
+                let f = crate::report::crash::take_last()
+                    .unwrap_or_else(|| crate::report::crash::Failure::from_message(&msg));
+                w.failed = true;
+                w.refusals.push(msg);
+                w.failures.push(f);
+                // So does a redo that fails.
+                if amend {
+                    w.changes.push((*b, had.then(|| (**m).clone())));
+                }
+            }
         }
-        let p = &self.mm.params;
-        let preserve = p.preserve();
-        let edges = |i: &Input| match i {
-            Input::Edges(e) => me::Selection::Edges(e.clone()),
-            _ => me::Selection::Edges(vec![]),
-        };
-        let d = m.diagonal().max(1e-12);
-        let out = match t {
-            MeshTool::Select => return Err(Refusal::new("No tool")),
-            MeshTool::VertexSlide => {
-                let edge = match input {
-                    Input::Toward(pairs) => me::SlideEdge::Toward(pairs.clone()),
-                    _ => return Err(Refusal::new("Drag in the viewport to slide the vertices")),
-                };
-                me::vertex_slide(
-                    m,
-                    &edge,
-                    &me::SlideParams {
-                        factor: p.vslide_factor,
-                        even: p.vslide_even,
-                        clamp: true,
-                        preserve,
-                        ..Default::default()
-                    },
-                )?
-            }
-            MeshTool::EdgeSlide => me::edge_slide(
-                m,
-                &edges(input),
-                &me::EdgeSlideParams {
-                    factor: p.eslide_factor,
-                    even: p.eslide_even,
-                    preserve,
-                    ..Default::default()
-                },
-            )?,
-            MeshTool::Relax => me::relax(
-                m,
-                &edges(input),
-                &me::RelaxParams {
-                    iterations: p.relax_iterations,
-                    interpolation: if p.relax_cubic {
-                        me::Interpolation::Cubic
-                    } else {
-                        me::Interpolation::Linear
-                    },
-                    even: p.relax_even,
-                    preserve,
-                    ..Default::default()
-                },
-            )?,
-            MeshTool::Space => me::space(
-                m,
-                &edges(input),
-                &me::SpaceParams {
-                    preserve,
-                    ..Default::default()
-                },
-            )?,
-            MeshTool::TargetMerge => {
-                let Input::Pair(f, to) = *input else {
-                    return Err(Refusal::new(
-                        "Click a vertex, then the vertex it merges into",
-                    ));
-                };
-                me::target_merge(
-                    m,
-                    f,
-                    to,
-                    &me::TargetMergeParams {
-                        preserve,
-                        protect_corners: self.mm.params.protect_corners,
-                        ..Default::default()
-                    },
-                )?
-            }
-            MeshTool::MergeAtCenter => {
-                let Input::Vertices(vs) = input else {
-                    return Err(Refusal::new("Select two or more vertices to merge"));
-                };
-                me::merge_at_center(m, vs, preserve)?
-            }
-            MeshTool::MergeByDistance => {
-                let scope = match input {
-                    Input::Vertices(v) => me::VertexScope::Vertices(v.clone()),
-                    _ => me::VertexScope::All,
-                };
-                me::merge_by_distance(
-                    m,
-                    &scope,
-                    &me::MergeParams {
-                        distance: p.merge_pct * 0.01 * d,
-                        position: if p.merge_centroid {
-                            me::MergePosition::Centroid
-                        } else {
-                            me::MergePosition::Survivor
-                        },
-                        preserve,
-                        ..me::MergeParams::for_mesh(m)
-                    },
-                )?
-            }
-            MeshTool::LoopCleanup => me::cleanup(
-                m,
-                &edges(input),
-                &me::CleanupParams {
-                    merge_distance: p.cleanup_merge_pct * 0.01 * d,
-                    short_edge: p.cleanup_short_pct * 0.01 * d,
-                    straight_angle_deg: p.cleanup_straight_deg,
-                    slide: p.cleanup_slide,
-                    tolerance: p.cleanup_tolerance_pct * 0.01 * d,
-                    preserve,
-                    ..me::CleanupParams::for_mesh(m)
-                },
-            )?,
-            MeshTool::Resample => me::resample(
-                m,
-                &edges(input),
-                &me::ResampleParams {
-                    spacing: match p.resample_by {
-                        ResampleBy::Even => me::Spacing::Even,
-                        ResampleBy::Count => me::Spacing::Count(p.resample_count),
-                        ResampleBy::Length => {
-                            me::Spacing::EdgeLength(p.resample_length_pct * 0.01 * d)
-                        }
-                    },
-                    corner_angle_deg: p.resample_corner_deg,
-                    preserve,
-                    ..Default::default()
-                },
-            )?,
-            MeshTool::Decimate => me::decimate(
-                m,
-                &me::DecimateParams {
-                    mode: if p.decimate_planar {
-                        me::DecimateMode::Planar
-                    } else {
-                        me::DecimateMode::Collapse
-                    },
-                    target: me::Target::Ratio((p.decimate_pct * 0.01).clamp(0.0, 1.0)),
-                    keep_quads: p.decimate_keep_quads,
-                    planar_angle_deg: p.decimate_planar_deg,
-                    preserve,
-                    ..Default::default()
-                },
-            )?,
-        };
-        if t.moves()
-            && p.stay(t)
-            && let Some(scene) = self.doc.scene.as_ref()
-        {
-            // The move tools all run with the default normal limit.
-            return Ok(me::stay_on_surface(
-                m,
-                out,
-                me::SlideParams::default().max_normal_change_deg,
-                &mut |f: FaceId, pts: &[DVec3]| scene.project_to_cad(b, f, pts),
-            ));
-        }
-        Ok(out)
     }
+    w
+}
 
+/// Run `t` once on one body's mesh (pure, plus the projection back to the
+/// CAD surface when asked).
+fn mesh_compute(
+    p: &MeshParams,
+    t: MeshTool,
+    b: BodyId,
+    m: &EditMesh,
+    input: &Input,
+    scene: Option<&Scene>,
+) -> Result<EditOutcome, Refusal> {
+    let preserve = p.preserve();
+    let edges = |i: &Input| match i {
+        Input::Edges(e) => me::Selection::Edges(e.clone()),
+        _ => me::Selection::Edges(vec![]),
+    };
+    let d = m.diagonal().max(1e-12);
+    let out = match t {
+        MeshTool::Select => return Err(Refusal::new("No tool")),
+        MeshTool::VertexSlide => {
+            let edge = match input {
+                Input::Toward(pairs) => me::SlideEdge::Toward(pairs.clone()),
+                _ => return Err(Refusal::new("Drag in the viewport to slide the vertices")),
+            };
+            me::vertex_slide(
+                m,
+                &edge,
+                &me::SlideParams {
+                    factor: p.vslide_factor,
+                    even: p.vslide_even,
+                    clamp: true,
+                    preserve,
+                    ..Default::default()
+                },
+            )?
+        }
+        MeshTool::EdgeSlide => me::edge_slide(
+            m,
+            &edges(input),
+            &me::EdgeSlideParams {
+                factor: p.eslide_factor,
+                even: p.eslide_even,
+                preserve,
+                ..Default::default()
+            },
+        )?,
+        MeshTool::Relax => me::relax(
+            m,
+            &edges(input),
+            &me::RelaxParams {
+                iterations: p.relax_iterations,
+                interpolation: if p.relax_cubic {
+                    me::Interpolation::Cubic
+                } else {
+                    me::Interpolation::Linear
+                },
+                even: p.relax_even,
+                preserve,
+                ..Default::default()
+            },
+        )?,
+        MeshTool::Space => me::space(
+            m,
+            &edges(input),
+            &me::SpaceParams {
+                preserve,
+                ..Default::default()
+            },
+        )?,
+        MeshTool::TargetMerge => {
+            let Input::Pair(f, to) = *input else {
+                return Err(Refusal::new(
+                    "Click a vertex, then the vertex it merges into",
+                ));
+            };
+            me::target_merge(
+                m,
+                f,
+                to,
+                &me::TargetMergeParams {
+                    preserve,
+                    protect_corners: p.protect_corners,
+                    ..Default::default()
+                },
+            )?
+        }
+        MeshTool::MergeAtCenter => {
+            let Input::Vertices(vs) = input else {
+                return Err(Refusal::new("Select two or more vertices to merge"));
+            };
+            me::merge_at_center(m, vs, preserve)?
+        }
+        MeshTool::MergeByDistance => {
+            let scope = match input {
+                Input::Vertices(v) => me::VertexScope::Vertices(v.clone()),
+                _ => me::VertexScope::All,
+            };
+            me::merge_by_distance(
+                m,
+                &scope,
+                &me::MergeParams {
+                    distance: p.merge_pct * 0.01 * d,
+                    position: if p.merge_centroid {
+                        me::MergePosition::Centroid
+                    } else {
+                        me::MergePosition::Survivor
+                    },
+                    preserve,
+                    ..me::MergeParams::for_mesh(m)
+                },
+            )?
+        }
+        MeshTool::LoopCleanup => me::cleanup(
+            m,
+            &edges(input),
+            &me::CleanupParams {
+                merge_distance: p.cleanup_merge_pct * 0.01 * d,
+                short_edge: p.cleanup_short_pct * 0.01 * d,
+                straight_angle_deg: p.cleanup_straight_deg,
+                slide: p.cleanup_slide,
+                tolerance: p.cleanup_tolerance_pct * 0.01 * d,
+                preserve,
+                ..me::CleanupParams::for_mesh(m)
+            },
+        )?,
+        MeshTool::Resample => me::resample(
+            m,
+            &edges(input),
+            &me::ResampleParams {
+                spacing: match p.resample_by {
+                    ResampleBy::Even => me::Spacing::Even,
+                    ResampleBy::Count => me::Spacing::Count(p.resample_count),
+                    ResampleBy::Length => me::Spacing::EdgeLength(p.resample_length_pct * 0.01 * d),
+                },
+                corner_angle_deg: p.resample_corner_deg,
+                preserve,
+                ..Default::default()
+            },
+        )?,
+        MeshTool::Decimate => me::decimate(
+            m,
+            &me::DecimateParams {
+                mode: if p.decimate_planar {
+                    me::DecimateMode::Planar
+                } else {
+                    me::DecimateMode::Collapse
+                },
+                target: me::Target::Ratio((p.decimate_pct * 0.01).clamp(0.0, 1.0)),
+                keep_quads: p.decimate_keep_quads,
+                planar_angle_deg: p.decimate_planar_deg,
+                preserve,
+                ..Default::default()
+            },
+        )?,
+    };
+    if t.moves()
+        && p.stay(t)
+        && let Some(scene) = scene
+    {
+        // The move tools all run with the default normal limit.
+        return Ok(me::stay_on_surface(
+            m,
+            out,
+            me::SlideParams::default().max_normal_change_deg,
+            &mut |f: FaceId, pts: &[DVec3]| scene.project_to_cad(b, f, pts),
+        ));
+    }
+    Ok(out)
+}
+
+impl AppState {
     /// Run a mesh tool on the selection (or on `only`), as one undo step.
     pub fn mesh_run(&mut self, t: MeshTool, only: Option<(BodyId, Input)>) {
         if !self.in_mesh_mode() {
@@ -1206,43 +1296,26 @@ impl AppState {
             rev: 0,
             stepped: false,
         };
-        self.mesh_apply_previewed(op, false);
-    }
-
-    /// [`AppState::mesh_apply`] for a tool with values: its result is a
-    /// preview, so nothing is kept until Apply. Opens the preview if none
-    /// is open (otherwise the edit joins it) and closes it again when the
-    /// run was refused or changed nothing.
-    fn mesh_apply_previewed(&mut self, op: LastOp, amend: bool) {
-        let opens = op.tool.previews() && !self.doc.in_preview();
-        if opens {
-            self.mm.preview_sel = Some(self.sel.clone());
-            self.mm.preview_note = None;
-            self.mm.preview_log.clear();
-            self.doc.begin_preview();
-        }
-        self.mesh_apply(op, amend);
-        if opens {
-            self.doc.close_empty_preview();
-            if !self.doc.in_preview() {
-                // Nothing to preview: say what the tool found instead (the
-                // bar that would have said it never opened).
-                self.mm.preview_sel = None;
-                self.mm.preview_log.clear();
-                if let Some(note) = self.mm.preview_note.take()
-                    && !amend
-                {
-                    self.toast(ToastKind::Info, note);
-                }
-            }
-        }
+        // A tool with values shows its result as a preview: nothing is
+        // kept until Apply. Run while a preview is open, it joins it.
+        let opens = t.previews() && !self.doc.in_preview();
+        self.mesh_apply(op, false, opens.then(|| self.sel.clone()));
     }
 
     /// Compute `op` from its starting meshes and store the results: a new
     /// undo step, or (`amend`) a replacement of the step `op` made. An op
     /// whose results changed nothing has no step of its own, so its redo
-    /// makes a new one.
-    fn mesh_apply(&mut self, mut op: LastOp, amend: bool) {
+    /// makes a new one. `opens`: the results open a preview (closed again
+    /// when they changed nothing).
+    ///
+    /// The tools with values (Relax, Space, Merge by Distance, Loop
+    /// Cleanup, Resample, Decimate) compute off the UI thread and can be
+    /// cancelled ([`crate::compute`]); the direct tools (slides, Target
+    /// Merge, Merge at Center) follow the pointer and compute here.
+    fn mesh_apply(&mut self, mut op: LastOp, amend: bool, opens: Option<Selection>) {
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         // A redo with new values (live values, a slide drag) must not edit
         // an object that was locked since the edit started: it ends there.
         let locked = self.compute_locked();
@@ -1255,7 +1328,8 @@ impl AppState {
         let new_run = !amend;
         let amend = amend && op.stepped;
         // What a crash report says the user was doing.
-        let _action = crate::report::crash::action(format!("Mesh edit: {}", op.tool.title()));
+        let label = format!("Mesh edit: {}", op.tool.title());
+        let _action = crate::report::crash::action(label.clone());
         // Merge by Distance: the scope follows "Selected only" as it is now.
         if op.tool == MeshTool::MergeByDistance {
             let selected = self.mm.params.merge_selected;
@@ -1267,32 +1341,116 @@ impl AppState {
                 };
             }
         }
-        let mut changes = Vec::new();
-        let mut results = Vec::new();
-        let mut refusals = Vec::new();
-        let mut failed = false;
-        for (b, m, had, input) in &op.bodies {
-            match guard(|| self.mesh_compute(op.tool, *b, m, input)) {
-                Ok(Ok(out)) => {
-                    changes.push((*b, Some(out.mesh.clone())));
-                    results.push((*b, out));
-                }
-                Ok(Err(r)) => {
-                    refusals.push(r.reason);
-                    // A redo that is refused puts the body back as it was.
-                    if amend {
-                        changes.push((*b, had.then(|| (**m).clone())));
+        let params = self.mm.params.clone();
+        #[cfg(test)]
+        let panics = COMPUTE_PANICS.get();
+        #[cfg(not(test))]
+        let panics = false;
+        if !op.tool.previews() {
+            // The direct tools: one local edit per pointer move, stored
+            // here (validating the mesh is linear in its size).
+            let w = mesh_work(&op, &params, amend, self.doc.scene.as_ref(), panics);
+            self.mesh_finish(op, amend, new_run, opens, w, Store::Here, params);
+            return;
+        }
+        let job_op = op.clone();
+        let job_params = params.clone();
+        let opening = opens.is_some();
+        let tool = op.tool;
+        let started = self.start_compute(
+            op.tool.title(),
+            move |s: &mut Scene| {
+                let mut w = mesh_work(&job_op, &job_params, amend, Some(s), panics);
+                // Stored (and validated) here on the worker, with the
+                // preview opened and closed again if it stayed empty: the
+                // UI thread only takes the result.
+                let stored = (amend || !w.results.is_empty()).then(|| {
+                    let changes = std::mem::take(&mut w.changes);
+                    if opening {
+                        s.begin_preview();
                     }
+                    let r = if amend {
+                        s.amend_meshes(changes).map(|()| true)
+                    } else {
+                        s.set_meshes(changes)
+                    };
+                    let emptied = opening && r.is_ok() && s.preview_is_empty();
+                    if emptied {
+                        s.cancel_preview();
+                    }
+                    (r, emptied)
+                });
+                (w, stored)
+            },
+            move |st, out| match out {
+                Ok((fork, (w, stored))) => {
+                    let _action = crate::report::crash::action(label);
+                    let store = match stored {
+                        Some((r, emptied)) => Store::Done(Box::new(fork), r, emptied),
+                        None => Store::Nothing,
+                    };
+                    st.mesh_finish(op, amend, new_run, opens, w, store, params);
                 }
+                // Cancelled or failed as a whole: nothing was stored.
                 Err(e) => {
-                    failed = true;
-                    refusals.push(e);
-                    // So does a redo that fails.
-                    if amend {
-                        changes.push((*b, had.then(|| (**m).clone())));
-                    }
+                    // The steps say what became of the edit, as for ops.
+                    use crate::report::Outcome;
+                    let o = match e {
+                        crate::compute::Ended::Failed => Outcome::Failed,
+                        crate::compute::Ended::Cancelled => Outcome::Cancelled,
+                    };
+                    st.session.mesh_edit(tool.title(), o);
+                    st.mesh_not_run(new_run);
                 }
+            },
+        );
+        // It could not start at all (no worker): the same as a cancel.
+        if !started {
+            self.mesh_not_run(new_run);
+        }
+    }
+
+    /// A tool's run that stored nothing as a whole (cancelled, failed, or
+    /// not started).
+    fn mesh_not_run(&mut self, new_run: bool) {
+        if new_run {
+            // The live values now belonged to this run, which made nothing
+            // to adjust (as after a refused new run).
+            self.mm.last = None;
+        } else if let Some(p) = self.mm.shown_params.clone() {
+            // A redo with new values: the panel goes back to the values of
+            // what is shown, so Apply keeps what it says.
+            self.mm.params = p;
+        }
+    }
+
+    /// Store what [`mesh_work`] computed for `op` (see
+    /// [`AppState::mesh_apply`]), or take what the worker stored.
+    #[allow(clippy::too_many_arguments)]
+    fn mesh_finish(
+        &mut self,
+        mut op: LastOp,
+        amend: bool,
+        new_run: bool,
+        opens: Option<Selection>,
+        w: MeshWork,
+        store: Store,
+        params: MeshParams,
+    ) {
+        let MeshWork {
+            changes,
+            results,
+            refusals,
+            failed,
+            failures,
+        } = w;
+        for mut f in failures {
+            if f.context.is_none() {
+                f.context = Some(format!("Mesh edit: {}", op.tool.title()));
             }
+            // A panic caught on the UI thread (a direct tool) armed the
+            // crash file: withdraw it, as `docstate::guard` does.
+            crate::report::crash::caught_failure(f);
         }
         use crate::report::Outcome;
         if results.is_empty() && !amend {
@@ -1312,7 +1470,64 @@ impl AppState {
             }
             return;
         }
-        match self.doc.set_meshes(changes, amend) {
+        let here = matches!(store, Store::Here);
+        let opens = opens.map(|sel| {
+            self.mm.preview_sel = Some(sel);
+            self.mm.preview_note = None;
+            self.mm.preview_log.clear();
+            if here {
+                self.doc.begin_preview();
+            }
+        });
+        self.mesh_store(&mut op, amend, changes, results, refusals, store, params);
+        if opens.is_some() {
+            if here {
+                self.doc.close_empty_preview();
+            }
+            if !self.doc.in_preview() {
+                // Nothing to preview: say what the tool found instead (the
+                // bar that would have said it never opened).
+                self.mm.preview_sel = None;
+                self.mm.preview_log.clear();
+                if let Some(note) = self.mm.preview_note.take()
+                    && new_run
+                {
+                    self.toast(ToastKind::Info, note);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mesh_store(
+        &mut self,
+        op: &mut LastOp,
+        amend: bool,
+        changes: Vec<(BodyId, Option<EditMesh>)>,
+        results: Vec<(BodyId, EditOutcome)>,
+        refusals: Vec<String>,
+        store: Store,
+        params: MeshParams,
+    ) {
+        use crate::report::Outcome;
+        // A preview the worker opened and closed again because it stayed
+        // empty still gets its note (said in a toast below).
+        let mut emptied = false;
+        let stored = match store {
+            Store::Here => self.doc.set_meshes(changes, amend),
+            Store::Done(fork, r, e) => {
+                emptied = e;
+                match r {
+                    Ok(made) => {
+                        self.doc.adopt(*fork, made);
+                        Ok(made)
+                    }
+                    Err(r) => Err(crate::docstate::ApplyError::Refused(r)),
+                }
+            }
+            Store::Nothing => Ok(false),
+        };
+        match stored {
             Ok(made) => {
                 // The problem report logs each mesh edit once, when it
                 // makes its undo step (live value changes amend that step).
@@ -1360,7 +1575,7 @@ impl AppState {
             .iter()
             .map(|(_, o)| o.report.message.clone())
             .collect();
-        if self.doc.in_preview() {
+        if self.doc.in_preview() || emptied {
             // The bar says what the preview holds, with its live values.
             let mut note = vec![op.tool.title().to_owned()];
             note.extend(msg);
@@ -1372,7 +1587,9 @@ impl AppState {
             self.toast(ToastKind::Warn, r.clone());
         }
         op.rev = self.doc.revision;
-        self.mm.last = Some(op);
+        self.mm.last = Some(op.clone());
+        // The values that computed what is shown now.
+        self.mm.shown_params = Some(params);
         self.invalidate_view();
     }
 
@@ -1381,6 +1598,27 @@ impl AppState {
     /// step: the edit's own, made now if its first result changed nothing).
     pub fn mesh_params_changed(&mut self) {
         let t = self.mm.tool;
+        // While the last values still compute, the newest run when it
+        // ends, for this tool. A held change of another tool's values is
+        // kept: this tool has no edit to redo yet (it was picked while the
+        // other computed), so its values simply stay in the panel for its
+        // own run.
+        if let Some(crate::compute::Held::MeshParams(other)) = self.compute.held
+            && other != t
+            && self.compute.kernel_busy()
+        {
+            return;
+        }
+        if self.hold_if_busy(crate::compute::Held::MeshParams(t)) {
+            return;
+        }
+        self.mesh_params_changed_for(t);
+    }
+
+    /// [`AppState::mesh_params_changed`] for the values of tool `t` (held
+    /// values replay for the tool they were changed for, even if another
+    /// tool was picked meanwhile; the other tool is never run by them).
+    pub fn mesh_params_changed_for(&mut self, t: MeshTool) {
         if let Some(op) = self.mm.last.clone()
             && op.tool == t
             && op.rev == self.doc.revision
@@ -1388,8 +1626,10 @@ impl AppState {
         {
             // A first run that changed nothing left no preview open: a new
             // value that does change something opens it now.
-            self.mesh_apply_previewed(op, true);
-        } else if t == MeshTool::EdgeSlide {
+            let opens = op.tool.previews() && !self.doc.in_preview();
+            let sel = opens.then(|| self.sel.clone());
+            self.mesh_apply(op, true, sel);
+        } else if t == MeshTool::EdgeSlide && self.mm.tool == MeshTool::EdgeSlide {
             // Edge Slide needs no drag: the factor alone slides the loop.
             self.mesh_run(t, None);
         }
@@ -1400,6 +1640,11 @@ impl AppState {
         let Some(mut drag) = self.mm.slide.clone() else {
             return;
         };
+        // Nothing of a slide (selection, live values, the edit) changes
+        // while the kernel may be held.
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         if drag.started && self.slide_cancel_if_stale() {
             return;
         }
@@ -1477,7 +1722,7 @@ impl AppState {
         let Some(op) = self.mm.last.clone() else {
             return;
         };
-        self.mesh_apply(op, true);
+        self.mesh_apply(op, true, None);
     }
 
     /// The document changed under a started slide drag (undo, redo): its
@@ -1666,7 +1911,10 @@ impl AppState {
     /// A scene was closed or replaced: nothing of a mesh preview or of the
     /// last edit's live values carries over to the next one.
     pub fn forget_mesh_edit_state(&mut self) {
+        // The hovered iso line belonged to the old scene too.
+        self.compute.drop_iso();
         self.mm.last = None;
+        self.mm.shown_params = None;
         self.mm.slide = None;
         self.mm.merge_from = None;
         self.mm.preview_note = None;
@@ -1696,7 +1944,7 @@ impl AppState {
 
     /// Discard the mesh edits of the selected objects (one undo step).
     pub fn mesh_discard(&mut self) {
-        if self.blocked_by_preview() {
+        if self.blocked_by_preview() || self.refuse_unless_kernel_free() {
             return;
         }
         let bodies: Vec<BodyId> = self.sel.bodies(self.mode).into_iter().collect();
@@ -1853,6 +2101,11 @@ impl AppState {
     }
 
     pub fn confirm_mesh_warning(&mut self) {
+        // Entering bakes the meshes, which evaluates through the CAD
+        // kernel: the warning stays up while a computation may hold it.
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         self.mm.dialog = false;
         if self.mm.dont_show {
             self.prefs.mesh_warning = false;

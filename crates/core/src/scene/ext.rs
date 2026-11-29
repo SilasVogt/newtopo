@@ -53,10 +53,13 @@ pub struct ReplaceReport {
 impl Scene {
     /// Connect directions and arrow placement for a patch.
     pub fn bend_info(&mut self, patch: &PatchId) -> Option<BendInfo> {
+        // Only this patch's record (the view asks for every patch).
         let rec = self
-            .patch_records(patch.body)
-            .into_iter()
-            .find(|p| p.id == *patch)?;
+            .eval(patch.body)?
+            .patches
+            .iter()
+            .find(|p| p.id == *patch)?
+            .clone();
         let flipped =
             self.doc().rules.iter().any(
                 |r| matches!(&r.rule, Rule::Connect { flipped, .. } if flipped.contains(patch)),
@@ -139,38 +142,69 @@ impl Scene {
         seed: Option<f64>,
         through: bool,
     ) -> Vec<Vec<DVec3>> {
-        let Some(c) = self.ctx(body) else {
-            return vec![];
-        };
-        if face.idx() >= c.topo.faces.len() {
-            return vec![];
+        match self.ctx(body) {
+            Some(c) => iso_preview_on(c, body, face, dir, value, seed, through),
+            None => vec![],
         }
-        let pieces = if through {
-            crate::tools::iso_walk(c, body, face, dir, value)
-        } else {
-            vec![crate::doc::IsoPiece {
-                body,
-                face,
-                dir,
-                value,
-                seed,
-            }]
-        };
-        let mut out = Vec::new();
-        for p in pieces {
-            out.extend(iso_piece_polylines(
-                c,
-                body,
-                p.face,
-                p.dir,
-                p.value,
-                if through { None } else { p.seed },
-                through,
-            ));
-        }
-        out
     }
 
+    /// [`Scene::iso_preview`] as work to run elsewhere (a worker thread):
+    /// it holds the body's data, not the scene. A through walk stops at a
+    /// cancel ([`crate::cancel`]).
+    pub fn iso_preview_job(
+        &self,
+        body: BodyId,
+        face: FaceId,
+        dir: IsoDir,
+        value: f64,
+        seed: Option<f64>,
+        through: bool,
+    ) -> Option<impl FnOnce() -> Vec<Vec<DVec3>> + Send + 'static> {
+        let c = self.bodies.get(&body)?.clone();
+        Some(move || iso_preview_on(&c.ctx, body, face, dir, value, seed, through))
+    }
+}
+
+fn iso_preview_on(
+    c: &BodyCtx,
+    body: BodyId,
+    face: FaceId,
+    dir: IsoDir,
+    value: f64,
+    seed: Option<f64>,
+    through: bool,
+) -> Vec<Vec<DVec3>> {
+    if face.idx() >= c.topo.faces.len() {
+        return vec![];
+    }
+    let pieces = if through {
+        crate::tools::iso_walk(c, body, face, dir, value)
+    } else {
+        vec![crate::doc::IsoPiece {
+            body,
+            face,
+            dir,
+            value,
+            seed,
+        }]
+    };
+    let mut out = Vec::new();
+    for p in pieces {
+        crate::cancel::check();
+        out.extend(iso_piece_polylines(
+            c,
+            body,
+            p.face,
+            p.dir,
+            p.value,
+            if through { None } else { p.seed },
+            through,
+        ));
+    }
+    out
+}
+
+impl Scene {
     /// Edge loop through output edge `edge` of `body` (indices into
     /// `OutputMesh::edges`).
     pub fn edge_loop(&mut self, body: BodyId, edge: usize) -> Vec<usize> {
@@ -250,9 +284,9 @@ impl Scene {
         if !self.links.contains_key(&body) {
             let c = &self.bodies.get(&body)?.ctx;
             let ls = LinkSets::compute(c);
-            self.links.insert(body, ls);
+            self.links.insert(body, Arc::new(ls));
         }
-        self.links.get(&body)
+        self.links.get(&body).map(|l| &**l)
     }
 
     pub(crate) fn mirror_map(&mut self, body: BodyId, axis: crate::doc::Axis) -> Option<&FaceMap> {
@@ -261,9 +295,9 @@ impl Scene {
             let c = &self.bodies.get(&body)?.ctx;
             let refl = link::mirror(axis, xf);
             let m = link::symmetry_partners(c, &refl);
-            self.mirrors.insert((body, axis), m);
+            self.mirrors.insert((body, axis), Arc::new(m));
         }
-        self.mirrors.get(&(body, axis))
+        self.mirrors.get(&(body, axis)).map(|m| &**m)
     }
 
     /// Faces a tool applied to `face` also reaches (Link and Symmetry, as
@@ -472,10 +506,10 @@ impl Scene {
         let edge_polylines = ctx.topo.edge_ids().map(|e| ctx.edge_polyline(e)).collect();
         self.bodies.insert(
             id,
-            BodyCache {
+            Arc::new(BodyCache {
                 ctx,
                 edge_polylines,
-            },
+            }),
         );
         self.commit(doc);
         report.new_body = Some(id);

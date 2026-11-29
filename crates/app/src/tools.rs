@@ -181,7 +181,7 @@ impl ToolState {
             "{:?}{:?}{:?}{:?}",
             self.iso_preview
                 .as_ref()
-                .map(|p| (p.face, p.value.to_bits())),
+                .map(|p| (p.face, p.value.to_bits(), p.pts.len())),
             self.cut,
             self.cut_hover,
             self.weld_from
@@ -238,6 +238,7 @@ impl AppState {
         self.tool.active = t;
         self.tool.cancel_pending();
         self.tool.iso_preview = None;
+        self.compute.drop_iso();
         match t {
             Tool::Connect | Tool::Grid => self.set_mode(Mode::Face),
             Tool::Slice if self.mode != Mode::Object => self.set_mode(Mode::Face),
@@ -392,19 +393,37 @@ impl AppState {
             self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY);
             return;
         }
+        if coalesce {
+            self.tool.wheel_last = Some(self.time);
+        }
+        // The ops for the selection and values as they are now. While the
+        // last values still compute, these wait and run when it ends (a
+        // wheel gesture makes many; the newest wins).
         let ops = self.segment_ops();
-        let (steps, total) = if coalesce {
+        if self.hold_if_busy(crate::compute::Held::Segment(ops.clone(), coalesce)) {
+            return;
+        }
+        self.apply_segment_ops(ops, coalesce);
+    }
+
+    /// Apply a spread tool's ops (see [`AppState::apply_segment`]).
+    /// The wheel gesture's timer runs from the tick itself
+    /// ([`AppState::apply_segment`] stamps it), also for held ticks.
+    pub fn apply_segment_ops(&mut self, ops: Vec<Op>, coalesce: bool) {
+        let then = |st: &mut AppState, outs: &[newtopo_core::ops::OpOutcome]| {
+            st.tool.last_lines_added = Some(outs.iter().map(|o| o.lines_added).sum());
+        };
+        self.tool.last_lines_added = None;
+        if coalesce {
             // Every tick of a wheel/slider gesture joins one undo step (the
             // per-body ops go in together); the frame loop ends the gesture
             // after 400 ms idle.
-            self.tool.wheel_last = Some(self.time);
-            self.apply_group_ex(ops, true)
+            self.apply_group_then(ops, true, then);
         } else {
             self.doc.end_gesture();
             self.tool.wheel_last = None;
-            self.apply_group(ops)
-        };
-        self.tool.last_lines_added = (steps > 0).then_some(total);
+            self.apply_group_then(ops, false, then);
+        }
     }
 
     /// Modifier + wheel over the viewport changes the counts (SPEC §6.1/6.2).
@@ -598,7 +617,10 @@ impl AppState {
                 true
             }
             (Tool::Cut, Key::Backspace) => {
-                self.tool.cut.pop();
+                // The path may be the one computing as a Cut right now.
+                if !self.refuse_if_busy() {
+                    self.tool.cut.pop();
+                }
                 true
             }
             _ => false,
@@ -638,6 +660,17 @@ impl AppState {
 
     pub fn on_hover_changed(&mut self) {
         if self.tool.active != Tool::Iso {
+            return;
+        }
+        // A line still computing for the old position is not needed.
+        self.compute.drop_iso();
+        // The preview calls the CAD kernel here, which serves one call at
+        // a time: not while a computation (or the line's own worker for
+        // the old position) may be inside one (SPEC §5.12). It is built
+        // once the kernel is free.
+        if !self.compute.kernel_free() {
+            self.tool.iso_preview = None;
+            self.compute.hover_refresh = true;
             return;
         }
         self.tool.iso_preview = match self.hover {
@@ -723,12 +756,27 @@ impl AppState {
             IsoDirSel::U => (norm(uv.x, surface.u_range), norm(uv.y, surface.v_range)),
             IsoDirSel::V => (norm(uv.y, surface.v_range), norm(uv.x, surface.u_range)),
         };
-        let lines =
-            guard(|| scene.iso_preview(body, face, dir, value, Some(seed), through)).ok()?;
-        let pts = lines
-            .iter()
-            .map(|l| l.iter().map(|q| m.transform_point3(*q).as_vec3()).collect())
-            .collect();
+        // The line itself (a through walk can cross many faces) is
+        // computed off the UI thread; it shows when it is ready.
+        let job = guard(|| scene.iso_preview_job(body, face, dir, value, Some(seed), through))
+            .ok()
+            .flatten()?;
+        let to_world = move |lines: Vec<Vec<DVec3>>| -> Vec<Vec<Vec3>> {
+            lines
+                .iter()
+                .map(|l| l.iter().map(|q| m.transform_point3(*q).as_vec3()).collect())
+                .collect()
+        };
+        let pts =
+            match crate::compute::ViewJob::start(self.compute.sync, "Iso preview", move || {
+                to_world(job())
+            }) {
+                Ok(pts) => pts,
+                Err(j) => {
+                    self.compute.iso = Some(j);
+                    vec![]
+                }
+            };
         Some(IsoPreview {
             body,
             face,
@@ -737,6 +785,29 @@ impl AppState {
             pts,
             snap: snap.map(|s| s.as_vec3()),
         })
+    }
+
+    /// The hovered iso line arrived from its worker (see
+    /// [`AppState::iso_preview_for`]).
+    pub fn poll_iso(&mut self, ctx: &egui::Context) {
+        let Some(j) = self.compute.iso.as_ref() else {
+            return;
+        };
+        match j.poll() {
+            Some(pts) => {
+                self.compute.iso = None;
+                match pts {
+                    Some(pts) => {
+                        if let Some(p) = self.tool.iso_preview.as_mut() {
+                            p.pts = pts;
+                        }
+                    }
+                    // Failed (reported) or cancelled: no line to place.
+                    None => self.tool.iso_preview = None,
+                }
+            }
+            None => ctx.request_repaint_after(std::time::Duration::from_millis(30)),
+        }
     }
 
     pub fn iso_click(&mut self) {
@@ -750,6 +821,12 @@ impl AppState {
             }
             return;
         };
+        // Only the line that is shown is placed: none while it is still
+        // being computed (or when there is none on this face).
+        if prev.pts.is_empty() {
+            return;
+        }
+        self.compute.drop_iso();
         let op = Op::Iso {
             body: Some(prev.body),
             face: prev.face.0,
@@ -843,6 +920,11 @@ impl AppState {
             self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY);
             return;
         }
+        // While a Cut computes, its path is not edited (finishing it
+        // clears the path).
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         // Clicking the first point again closes the loop.
         if self.tool.cut.len() >= 2 {
             let cam = self.camera_matrices();
@@ -875,16 +957,18 @@ impl AppState {
             return;
         }
         let points: Vec<CutPoint> = self.tool.cut.iter().map(|c| c.point.clone()).collect();
-        if self.apply(Op::Cut { points, closed }).is_some() {
-            self.tool.cut.clear();
-        }
+        self.apply_then(Op::Cut { points, closed }, |st, _| st.tool.cut.clear());
     }
 
     // ------------------------------------------------------------ weld, collapse, remove
 
     pub fn weld(&mut self, from: usize, to: usize) {
-        self.tool.weld_from = None;
+        // The source pick stays while the weld would be refused.
+        if self.refuse_if_busy() {
+            return;
+        }
         if self.is_locked(self.vd.verts[from].body) || self.is_locked(self.vd.verts[to].body) {
+            self.tool.weld_from = None;
             self.toast(ToastKind::Info, S::TOAST_LOCKED_SKIPPED);
             return;
         }
@@ -897,12 +981,42 @@ impl AppState {
                     to: kb.clone(),
                     confirmed: false,
                 };
-                self.apply(op);
+                // The source pick ends once the weld is accepted; a
+                // cancelled or refused weld keeps it.
+                let picked = self.tool.weld_from.clone();
+                self.apply_then(op, move |st, _| {
+                    if st.tool.weld_from == picked {
+                        st.tool.weld_from = None;
+                    }
+                });
             }
             (VertSel::Key(..), VertSel::Key(..)) => {
+                self.tool.weld_from = None;
                 self.toast(ToastKind::Warn, "Both vertices must be on the same object.")
             }
-            _ => self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY),
+            _ => {
+                self.tool.weld_from = None;
+                self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY)
+            }
+        }
+    }
+
+    /// After confirmed ops were accepted: the follow-up their tool does on
+    /// acceptance (Collapse takes its edges out of the selection, a Target
+    /// Weld ends its source pick).
+    pub fn after_confirmed(&mut self, ops: &[Op]) {
+        for op in ops {
+            match op {
+                Op::Collapse {
+                    body: Some(b),
+                    edge,
+                    ..
+                } => {
+                    self.sel.edges.remove(&EdgeSel::Key(*b, edge.clone()));
+                }
+                Op::Weld { .. } => self.tool.weld_from = None,
+                _ => {}
+            }
         }
     }
 
@@ -943,9 +1057,13 @@ impl AppState {
             self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY);
             return;
         }
-        // One undo step for the whole selection.
-        self.apply_group(ops);
-        self.sel.edges.clear();
+        // One undo step for the whole selection; the edges it took leave
+        // the selection once it is accepted (a refused or cancelled
+        // Collapse keeps them, and edges selected meanwhile stay).
+        let taken = self.sel.edges.clone();
+        self.apply_group_then(ops, false, move |st, _| {
+            st.sel.edges.retain(|e| !taken.contains(e));
+        });
     }
 
     /// Delete in edge mode (SPEC §6.7, §6.10).
@@ -1011,12 +1129,14 @@ impl AppState {
                 }
             })
             .collect();
-        if !ops.is_empty() && self.apply_group(ops).0 > 0 {
-            for (b, edges) in removed {
-                for k in edges {
-                    self.sel.edges.remove(&EdgeSel::Key(b, k));
+        if !ops.is_empty() {
+            self.apply_group_then(ops, false, move |st, _| {
+                for (b, edges) in removed {
+                    for k in edges {
+                        st.sel.edges.remove(&EdgeSel::Key(b, k));
+                    }
                 }
-            }
+            });
         }
         if !cad.is_empty() {
             let sels: Vec<EdgeSel> = cad.iter().map(|c| c.2.clone()).collect();

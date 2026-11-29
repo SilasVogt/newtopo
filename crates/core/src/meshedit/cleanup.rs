@@ -113,6 +113,7 @@ pub fn cleanup(
     let cos_straight = p.straight_angle_deg.to_radians().cos();
     let (mut merged, mut short, mut slid, mut dissolved) = (0, 0, 0, 0);
     for _ in 0..MAX_ROUNDS {
+        crate::cancel::check();
         let mut changed = false;
         let m = merge_close(&mut w, p.merge_distance);
         let s = collapse_short(&mut w, p.short_edge);
@@ -208,6 +209,7 @@ fn merge_close(w: &mut Work, dist: f64) -> usize {
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
     let mut n = 0;
     for (_, a, b) in pairs {
+        crate::cancel::check();
         if !w.valive[a as usize] || !w.valive[b as usize] {
             continue;
         }
@@ -235,6 +237,7 @@ fn collapse_short(w: &mut Work, len: f64) -> usize {
     edges.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
     let mut n = 0;
     for (_, a, b) in edges {
+        crate::cancel::check();
         if !w.valive[a as usize]
             || !w.valive[b as usize]
             || w.flag(a, b) & F_SEL == 0
@@ -281,6 +284,7 @@ fn slide(w: &mut Work) -> usize {
     let mut n = 0;
     let eps = 1e-9 * w.diag;
     for x in sel_vertices(w) {
+        crate::cancel::check();
         let Some((p, q)) = movable(w, x) else {
             continue;
         };
@@ -335,6 +339,7 @@ fn dissolve_straight(w: &mut Work, cos: f64, tol: f64) -> usize {
     cands.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut n = 0;
     for (_, x) in cands {
+        crate::cancel::check();
         let Some((p, q)) = movable(w, x) else {
             continue;
         };

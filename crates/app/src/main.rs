@@ -9,6 +9,7 @@
 
 mod app;
 mod commands;
+mod compute;
 mod docstate;
 mod icons;
 mod jobs;

@@ -2,7 +2,7 @@
 //! status bar, overlays, input routing and command dispatch.
 
 use crate::commands::Cmd;
-use crate::docstate::{ApplyError, DocState};
+use crate::docstate::DocState;
 use crate::icons::{self, Icon};
 use crate::keymap::{Binding, Dispatcher, Keymap};
 use crate::prefs::{Paths, Prefs};
@@ -237,6 +237,8 @@ pub struct AppState {
     pub sel_before_key: Option<Selection>,
     pub drag: Option<crate::viewport::DragState>,
     pub jobs: crate::jobs::Jobs,
+    /// The long computation running off the UI thread (SPEC §5.12).
+    pub compute: crate::compute::Compute,
     pub updates: crate::update::UpdateUi,
     pub time: f64,
     pub next_autosave: f64,
@@ -343,6 +345,9 @@ impl App {
             owned_autosaves: BTreeSet::new(),
             drag: None,
             jobs: Default::default(),
+            // Screenshot runs and tests finish every computation inside the
+            // call that starts it.
+            compute: crate::compute::Compute::new(screenshot_mode),
             updates: Default::default(),
             time: 0.0,
             next_autosave: 0.0,
@@ -389,6 +394,10 @@ impl App {
             native: ctx.input(|i| i.viewport().native_pixels_per_point),
             ui_scale: st.prefs.ui_scale,
         };
+        // Computations first: a finished one frees what jobs wait for (a
+        // held import).
+        st.poll_compute(&ctx);
+        st.poll_iso(&ctx);
         st.poll_jobs(&ctx);
         if let Some(wake) = st.poll_failures() {
             ctx.request_repaint_after(wake);
@@ -471,9 +480,13 @@ impl App {
 
         let st = &mut self.st;
         st.autosave_tick(&ctx);
-        // A wheel gesture ends after 400 ms without ticks (SPEC §4.7).
+        // A wheel gesture ends after 400 ms without ticks (SPEC §4.7); not
+        // while its last tick still computes (the gesture lives in the
+        // computation's scene until it is taken).
         if let Some(t) = st.tool.wheel_last {
-            if st.time - t > crate::tools::COALESCE_SECS {
+            if st.compute.busy() || st.compute.held.is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            } else if st.time - t > crate::tools::COALESCE_SECS {
                 st.doc.end_gesture();
                 st.tool.wheel_last = None;
             } else {
@@ -508,10 +521,26 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         st.ui.was_typing = ctx.egui_wants_keyboard_input();
+        // A computation or view worker started anywhere in this frame
+        // (input, held input replayed, a hover refresh) is looked at again
+        // soon: nothing else may wake an idle window (SPEC §5.12).
+        if st.compute.needs_polling() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
     }
 
     pub fn on_exit(&mut self) {
         let st = &mut self.st;
+        // Read before the scene may be let go below (no scene reads as
+        // clean).
+        let dirty = st.doc.is_dirty();
+        // Quitting during a computation (SPEC §5.12): its result is
+        // dropped. A worker may be inside a kernel call; dropping the scene
+        // here would unload its bodies through that busy kernel and hold
+        // the exit, so the process lets it go with everything else.
+        if !st.compute.kernel_free() {
+            std::mem::forget(st.doc.scene.take());
+        }
         if st.screenshot_mode {
             return;
         }
@@ -524,7 +553,7 @@ impl App {
         );
         // Keep the autosave if work is unsaved (the window can close
         // without the prompt when the OS kills it).
-        if !st.doc.is_dirty() {
+        if !dirty {
             crate::jobs::remove_autosaves(st);
         }
         log::info!("newtopo exiting");
@@ -855,6 +884,11 @@ impl AppState {
             self.before_vd = None;
             return;
         }
+        // Evaluating the document before the preview needs the CAD kernel
+        // (see `ensure_view_data`).
+        if !self.compute.kernel_free() {
+            return;
+        }
         let params = self.display_params();
         let key = (self.doc.revision, params.clone());
         if self.before_vd.as_ref().is_some_and(|(k, _, _)| *k == key) {
@@ -892,6 +926,12 @@ impl AppState {
         if self.vd_key.as_ref() == Some(&key) {
             return;
         }
+        // Building the view asks the CAD kernel (Connect arrows), which a
+        // running computation may hold for long (SPEC §5.12): a display
+        // change shows once it ends. The document can't change meanwhile.
+        if !self.compute.kernel_free() {
+            return;
+        }
         if params.mesh {
             self.ensure_meshes();
         }
@@ -924,12 +964,30 @@ impl AppState {
 
     // ------------------------------------------------------------ ops
 
-    /// Apply an op; refusals become toasts or a confirmation dialog.
+    /// Apply an op; refusals become toasts or a confirmation dialog. The
+    /// op runs off the UI thread ([`crate::compute`]); the outcome is
+    /// returned only when it finished within this call (tests and
+    /// screenshot runs), otherwise use [`AppState::apply_then`].
     pub fn apply(&mut self, op: Op) -> Option<newtopo_core::ops::OpOutcome> {
-        self.apply_ex(op, false)
+        self.run_ops(vec![op], false, None)
+            .and_then(|o| o.into_iter().next())
     }
 
-    /// Apply several ops as one undo step. Returns how many were accepted.
+    /// Apply an op and run `then` once it was accepted.
+    pub fn apply_then(
+        &mut self,
+        op: Op,
+        then: impl FnOnce(&mut AppState, &newtopo_core::ops::OpOutcome) + 'static,
+    ) {
+        self.run_ops(
+            vec![op],
+            false,
+            Some(Box::new(move |st: &mut AppState, o: &[_]| then(st, &o[0]))),
+        );
+    }
+
+    /// Apply several ops as one undo step. Returns how many were accepted
+    /// (when it finished within this call; see [`AppState::apply`]).
     pub fn apply_group(&mut self, ops: Vec<Op>) -> (usize, u32) {
         self.apply_group_ex(ops, false)
     }
@@ -937,114 +995,138 @@ impl AppState {
     /// [`AppState::apply_group`]; with `coalesced`, the group joins the open
     /// wheel gesture's undo step.
     pub fn apply_group_ex(&mut self, ops: Vec<Op>, coalesced: bool) -> (usize, u32) {
-        if self.is_demo() {
-            self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY);
-            return (0, 0);
-        }
-        match ops.len() {
-            0 => return (0, 0),
-            1 => {
-                let op = ops.into_iter().next().expect("one op");
-                return self
-                    .apply_ex(op, coalesced)
-                    .map(|o| (1, o.lines_added))
-                    .unwrap_or((0, 0));
-            }
-            _ => {}
-        }
-        if ops.iter().any(|o| o.changes_mesh()) {
-            self.doc.begin_preview();
-        }
-        // All or nothing, one undo step.
-        if !coalesced {
-            self.doc.end_gesture();
-        }
-        let _action =
-            crate::report::crash::action(crate::report::op_label(&crate::report::op_name(&ops[0])));
-        let r = self.doc.apply_all(ops.clone(), coalesced);
-        let outcome = outcome_of(&r);
-        for op in &ops {
-            self.session.op(op, outcome);
-        }
-        match r {
-            Ok(outs) => {
-                for m in outs.iter().filter_map(|o| o.message.clone()) {
-                    self.toast(ToastKind::Info, m);
-                }
-                (outs.len(), outs.iter().map(|o| o.lines_added).sum())
-            }
-            Err(ApplyError::Refused(r)) if r.needs_confirmation => {
-                self.doc.close_empty_preview();
-                self.ui.confirm = Some(Confirm {
-                    title: S::DLG_CONFIRM.into(),
-                    body: r.reason.clone(),
-                    ops,
-                });
-                (0, 0)
-            }
-            Err(e) => {
-                self.doc.close_empty_preview();
-                let kind = if matches!(e, ApplyError::Engine(_)) {
-                    ToastKind::Error
-                } else {
-                    ToastKind::Warn
-                };
-                self.toast(kind, e.message());
-                (0, 0)
-            }
-        }
+        self.run_ops(ops, coalesced, None)
+            .map(|outs| (outs.len(), outs.iter().map(|o| o.lines_added).sum()))
+            .unwrap_or((0, 0))
     }
 
-    fn apply_ex(&mut self, op: Op, coalesced: bool) -> Option<newtopo_core::ops::OpOutcome> {
+    /// [`AppState::apply_group_ex`], running `then` with the outcomes once
+    /// the group was accepted.
+    pub fn apply_group_then(
+        &mut self,
+        ops: Vec<Op>,
+        coalesced: bool,
+        then: impl FnOnce(&mut AppState, &[newtopo_core::ops::OpOutcome]) + 'static,
+    ) {
+        self.run_ops(ops, coalesced, Some(Box::new(then)));
+    }
+
+    /// Apply `ops` (one: as itself; several: as one undo step, all or
+    /// nothing) on a fork of the scene off the UI thread. Accepted, the
+    /// fork becomes the scene; refused, cancelled or failed, it is dropped
+    /// and the scene is exactly as before. Returns the outcomes when the
+    /// work finished within this call.
+    #[allow(clippy::type_complexity)]
+    fn run_ops(
+        &mut self,
+        ops: Vec<Op>,
+        coalesced: bool,
+        then: Option<Box<dyn FnOnce(&mut AppState, &[newtopo_core::ops::OpOutcome])>>,
+    ) -> Option<Vec<newtopo_core::ops::OpOutcome>> {
+        if ops.is_empty() {
+            return None;
+        }
         if self.is_demo() {
             self.toast(ToastKind::Info, S::TOAST_DEMO_READONLY);
             return None;
         }
+        if !self.doc.has_scene() {
+            self.toast(ToastKind::Info, S::TOAST_NO_SCENE);
+            return None;
+        }
+        if self.refuse_if_busy() {
+            return None;
+        }
+        let group = ops.len() > 1;
+        if group && !coalesced {
+            // All or nothing, one undo step of its own.
+            self.doc.end_gesture();
+        }
         // Mesh changes are previewed and written only on Apply.
-        if op.changes_mesh() {
-            self.doc.begin_preview();
-        }
-        let _action =
-            crate::report::crash::action(crate::report::op_label(&crate::report::op_name(&op)));
-        let r = if coalesced {
-            self.doc.apply_coalesced(op.clone())
-        } else {
-            self.doc.apply(op.clone())
-        };
-        self.session.op(&op, outcome_of(&r));
-        match r {
-            Ok(o) => {
-                if let Some(m) = &o.message {
-                    self.toast(ToastKind::Info, m.clone());
+        let preview = ops.iter().any(|o| o.changes_mesh());
+        let label = crate::report::op_label(&crate::report::op_name(&ops[0]));
+        let _action = crate::report::crash::action(label.clone());
+        let result = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let slot = result.clone();
+        let job_ops = ops.clone();
+        self.start_compute(
+            label,
+            move |s: &mut newtopo_core::Scene| {
+                if preview {
+                    s.begin_preview();
                 }
-                Some(o)
-            }
-            Err(ApplyError::Refused(r)) if r.needs_confirmation => {
-                self.doc.close_empty_preview();
-                self.ui.confirm = Some(Confirm {
-                    title: S::DLG_CONFIRM.into(),
-                    body: r.reason.clone(),
-                    ops: vec![op],
-                });
-                None
-            }
-            Err(e) => {
-                self.doc.close_empty_preview();
-                let kind = if matches!(e, ApplyError::Engine(_)) {
-                    ToastKind::Error
+                let r = if group {
+                    if coalesced {
+                        s.begin_coalesce();
+                    }
+                    s.apply_all(job_ops)
                 } else {
-                    ToastKind::Warn
+                    let op = job_ops.into_iter().next().expect("one op");
+                    if coalesced {
+                        s.apply_coalesced(op)
+                    } else {
+                        s.apply(op)
+                    }
+                    .map(|o| vec![o])
                 };
-                self.toast(kind, e.message());
-                None
-            }
-        }
+                if r.is_ok() {
+                    // Evaluate here, so drawing the result computes nothing.
+                    s.output();
+                }
+                r
+            },
+            move |st, out| {
+                use crate::compute::Ended;
+                use crate::report::Outcome;
+                let log = |st: &mut AppState, o: Outcome| {
+                    for op in &ops {
+                        st.session.op(op, o);
+                    }
+                };
+                match out {
+                    Ok((scene, Ok(outs))) => {
+                        st.doc.adopt(scene, true);
+                        log(st, Outcome::Applied);
+                        for m in outs.iter().filter_map(|o| o.message.clone()) {
+                            st.toast(ToastKind::Info, m);
+                        }
+                        if let Some(then) = then {
+                            then(st, &outs);
+                        }
+                        *slot.borrow_mut() = Some(outs);
+                    }
+                    Ok((_, Err(r))) => {
+                        log(st, Outcome::Refused);
+                        if r.needs_confirmation {
+                            st.ui.confirm = Some(Confirm {
+                                title: S::DLG_CONFIRM.into(),
+                                body: r.reason.clone(),
+                                ops,
+                            });
+                        } else {
+                            st.toast(ToastKind::Warn, r.reason);
+                        }
+                    }
+                    Err(Ended::Cancelled) => log(st, Outcome::Cancelled),
+                    Err(Ended::Failed) => log(st, Outcome::Failed),
+                }
+            },
+        );
+        result.take()
     }
 
     /// The Apply / Discard bar shown over the viewport while a preview is
     /// open.
     fn preview_bar(&mut self, ctx: &egui::Context) {
         if !self.doc.in_preview() || !self.view.shown {
+            return;
+        }
+        // The working indicator takes its place while a computation runs.
+        if self
+            .compute
+            .running()
+            .is_some_and(|(_, t)| t >= crate::compute::SHOW_AFTER)
+        {
             return;
         }
         let pal = self.pal;
@@ -1139,6 +1221,9 @@ impl AppState {
 
     /// Write the previewed changes (one undo step).
     pub fn apply_preview(&mut self) {
+        if self.doc.in_preview() && self.refuse_if_busy() {
+            return;
+        }
         if self.doc.in_preview() {
             let _action = crate::report::crash::action(S::PREVIEW_APPLY);
             self.session.event("apply_preview");
@@ -1157,12 +1242,35 @@ impl AppState {
         self.end_compare();
     }
 
-    /// Throw the previewed changes away.
+    /// Throw the previewed changes away. The document before the preview
+    /// is evaluated off the UI thread ([`crate::compute`]).
     pub fn discard_preview(&mut self) {
-        if self.doc.in_preview() {
-            let _action = crate::report::crash::action(S::PREVIEW_DISCARD);
-            self.session.event("discard_preview");
-            self.doc.cancel_preview();
+        if !self.doc.in_preview() {
+            self.preview_discarded(false);
+            return;
+        }
+        let _action = crate::report::crash::action(S::PREVIEW_DISCARD);
+        self.start_compute(
+            S::PREVIEW_DISCARD,
+            |s: &mut newtopo_core::Scene| {
+                s.cancel_preview();
+                s.output();
+            },
+            |st, out| {
+                if let Ok((scene, ())) = out {
+                    st.session.event("discard_preview");
+                    st.doc.adopt(scene, true);
+                    st.doc.preview_discarded();
+                    st.preview_discarded(true);
+                }
+            },
+        );
+    }
+
+    /// The rest of a discard, once the document is back as it was
+    /// (`discarded`: a preview was open).
+    fn preview_discarded(&mut self, discarded: bool) {
+        if discarded {
             self.toast(ToastKind::Info, S::PREVIEW_DISCARDED);
             if self.in_mesh_mode() {
                 // The meshes are as before, so the selection the preview
@@ -1207,21 +1315,38 @@ impl AppState {
             self.discard_preview();
             return;
         }
-        let _action = crate::report::crash::action("Undo");
-        match self.doc.undo() {
-            Ok(true) => self.session.event("undo"),
-            Ok(false) => {}
-            Err(e) => self.toast(ToastKind::Error, e),
+        if self.doc.can_undo() {
+            self.history_step(true);
         }
     }
 
     pub fn redo(&mut self) {
-        let _action = crate::report::crash::action("Redo");
-        match self.doc.redo() {
-            Ok(true) => self.session.event("redo"),
-            Ok(false) => {}
-            Err(e) => self.toast(ToastKind::Error, e),
+        if self.doc.can_redo() {
+            self.history_step(false);
         }
+    }
+
+    /// Undo or redo, with the document it goes back to evaluated off the
+    /// UI thread ([`crate::compute`]).
+    fn history_step(&mut self, undo: bool) {
+        let label = if undo { "Undo" } else { "Redo" };
+        let _action = crate::report::crash::action(label);
+        self.start_compute(
+            label,
+            move |s: &mut newtopo_core::Scene| {
+                let moved = if undo { s.undo() } else { s.redo() };
+                if moved {
+                    s.output();
+                }
+                moved
+            },
+            move |st, out| {
+                if let Ok((scene, true)) = out {
+                    st.doc.adopt(scene, true);
+                    st.session.event(if undo { "undo" } else { "redo" });
+                }
+            },
+        );
     }
 
     pub fn set_mode(&mut self, m: Mode) {
@@ -1417,17 +1542,6 @@ impl AppState {
             }
             return;
         };
-        // Auto-fill is easiest to judge next to the raw mesh, on the output
-        // mesh itself (preview display), until Apply or Discard.
-        // Inside an already open preview too; the display mode to return to
-        // is saved once.
-        if matches!(which, SettingToggle::AutoFill) {
-            self.view.compare = true;
-            if self.view.compare_restore_preview.is_none() {
-                self.view.compare_restore_preview = Some(self.view.preview);
-            }
-            self.view.preview = true;
-        }
         let op = match which {
             SettingToggle::AutoFill => Op::SetAutofill {
                 on: !settings.autofill,
@@ -1442,7 +1556,21 @@ impl AppState {
                 },
             },
         };
-        self.apply(op);
+        let autofill = matches!(which, SettingToggle::AutoFill);
+        self.apply_then(op, move |st, _| {
+            // Auto-fill is easiest to judge next to the raw mesh, on the
+            // output mesh itself (preview display), until Apply or Discard;
+            // set once the toggle is accepted (a refused or cancelled one
+            // leaves the view alone). Inside an already open preview too;
+            // the display mode to return to is saved once.
+            if autofill {
+                st.view.compare = true;
+                if st.view.compare_restore_preview.is_none() {
+                    st.view.compare_restore_preview = Some(st.view.preview);
+                }
+                st.view.preview = true;
+            }
+        });
     }
 
     fn toggle_mirror(&mut self, axis: newtopo_core::doc::Axis) {
@@ -1477,6 +1605,10 @@ impl AppState {
 
     /// Validate every body's output (SPEC §4.6 step 8) and report.
     fn check_mesh(&mut self) {
+        // Validating evaluates, on this thread (SPEC §5.12).
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         let Some(scene) = self.doc.scene.as_mut() else {
             self.toast(ToastKind::Info, S::TOAST_NO_SCENE);
             return;
@@ -1561,6 +1693,11 @@ impl AppState {
     }
 
     pub fn request(&mut self, what: PendingAfterPrompt) {
+        // Quitting may leave a computation behind; replacing the document
+        // may not.
+        if !matches!(what, PendingAfterPrompt::Quit) && self.refuse_unless_kernel_free() {
+            return;
+        }
         if self.doc.is_dirty() {
             self.ui.unsaved_prompt = Some(what);
         } else {
@@ -1570,6 +1707,7 @@ impl AppState {
 
     pub fn do_pending(&mut self, what: PendingAfterPrompt) {
         match what {
+            PendingAfterPrompt::New if self.refuse_unless_kernel_free() => {}
             PendingAfterPrompt::New => {
                 self.session.new_scene();
                 self.end_compare();
@@ -1707,6 +1845,8 @@ impl AppState {
             self.updates.shown = None;
         } else if self.ui.prefs_open {
             self.ui.prefs_open = false;
+        } else if self.cancel_compute() {
+            // Esc stops a running computation first.
         } else if self.drag.is_some() {
             self.drag = None;
         } else if self.in_mesh_mode() && self.mesh_cancel() {
@@ -1716,6 +1856,8 @@ impl AppState {
             self.discard_preview();
         } else if self.tool.active != Tool::Select {
             self.tool.active = Tool::Select;
+            self.tool.iso_preview = None;
+            self.compute.drop_iso();
         } else if self.view.isolate.is_some() {
             self.view.isolate = None;
         }
@@ -2154,17 +2296,9 @@ impl AppState {
         self.key_capture_ui(ctx);
         self.prefs_window(ctx);
         self.preview_bar(ctx);
+        self.compute_bar(ctx);
         self.dialogs_ui(ctx);
         self.update_dialogs(ctx);
-    }
-}
-
-/// How an apply went, for the session's steps.
-fn outcome_of<T>(r: &Result<T, ApplyError>) -> crate::report::Outcome {
-    match r {
-        Ok(_) => crate::report::Outcome::Applied,
-        Err(ApplyError::Engine(_)) => crate::report::Outcome::Failed,
-        Err(_) => crate::report::Outcome::Refused,
     }
 }
 

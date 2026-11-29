@@ -269,7 +269,12 @@ fn collapse(w: &mut Work, target: usize, keep_quads: bool) {
         }
     }
     let mut tris = w.tri_count();
+    let mut steps = 0u32;
     while tris > target {
+        steps = steps.wrapping_add(1);
+        if steps.is_multiple_of(256) {
+            crate::cancel::check();
+        }
         let Some(c) = heap.pop() else { break };
         if c.stamp != st.stamp[c.u as usize] || !w.valive[c.u as usize] {
             continue;
@@ -386,6 +391,7 @@ fn planar(w: &mut Work, angle_deg: f64) -> (usize, usize) {
         .collect();
     let mut joins = 0;
     loop {
+        crate::cancel::check();
         let mut cands: Vec<(f64, (u32, u32))> = Vec::new();
         let mut seen = HashSet::new();
         for p in w.alive_polys().collect::<Vec<_>>() {
@@ -430,6 +436,7 @@ fn planar(w: &mut Work, angle_deg: f64) -> (usize, usize) {
     // Dissolve vertices with two edges that run straight through.
     let mut dissolved = 0;
     loop {
+        crate::cancel::check();
         let mut changed = false;
         for x in 0..w.pos.len() as u32 {
             if !w.valive[x as usize] || w.pinned[x as usize] {

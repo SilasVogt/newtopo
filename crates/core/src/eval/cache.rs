@@ -44,8 +44,8 @@ pub struct RegionRecord {
     pub polys: Vec<(Vec<Step>, bool)>,
 }
 
-/// Per-body cache.
-#[derive(Default)]
+/// Per-body cache. Cloning it is cheap: the entries are shared.
+#[derive(Clone, Default)]
 pub struct EvalCache {
     generation: u64,
     pub stage1: HashMap<u64, (u64, Arc<Stage1>)>,

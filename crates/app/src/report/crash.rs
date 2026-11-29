@@ -188,6 +188,13 @@ pub fn caught(message: &str) -> Failure {
     f
 }
 
+/// [`caught`] for a failure already recorded (taken from the hook): queue
+/// it and withdraw the crash file.
+pub fn caught_failure(f: Failure) {
+    survived();
+    queue(f);
+}
+
 /// Queue a failure caught on another thread (a job), on the UI thread.
 pub fn queue(f: Failure) {
     let _ = CAUGHT.try_with(|c| c.borrow_mut().push(f));

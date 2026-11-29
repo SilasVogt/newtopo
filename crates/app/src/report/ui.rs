@@ -46,6 +46,9 @@ pub struct ReportDialog {
     /// The open scene's title, for `model/<title>.ntopo`.
     scene_title: Option<String>,
     scene: SceneCopy,
+    /// The scene copy waited for a computation: the steps are taken again
+    /// with it, so both describe the same document.
+    scene_waited: bool,
     copied_at: Option<f64>,
 }
 
@@ -132,6 +135,7 @@ impl AppState {
             system: super::system::system_text(m, gpu, self.display),
             system_summary: super::system::summary(m, gpu),
             model: source_files(&self.session.sources),
+            activity: self.compute.report_line(),
             failure,
         };
         let scene_title = self
@@ -155,6 +159,7 @@ impl AppState {
             zip_name: super::zip_name(super::now_secs()),
             scene_title,
             scene: SceneCopy::NotYet,
+            scene_waited: false,
             copied_at: None,
         });
     }
@@ -202,6 +207,12 @@ impl AppState {
         if !d.choices.model || d.scene != SceneCopy::NotYet {
             return;
         }
+        // Writing the scene needs the CAD kernel, which a running
+        // computation may hold for long (SPEC §5.12): copy it later.
+        if !self.compute.kernel_free() {
+            d.scene_waited = true;
+            return;
+        }
         let Some(title) = d.scene_title.clone() else {
             d.scene = SceneCopy::Failed;
             return;
@@ -226,6 +237,16 @@ impl AppState {
                     data: Data::Bytes(bytes.into()),
                 });
                 d.scene = SceneCopy::Done;
+                // A zip saved before the copy lacks it (the copy can wait
+                // for a running computation, SPEC §5.12).
+                d.saved = None;
+                if d.scene_waited {
+                    // The document may have changed meanwhile (the
+                    // computation finished): the steps follow the copy.
+                    d.contents.steps_json = self.session.steps_json();
+                    d.contents.op_count = self.session.op_count();
+                    d.contents.mesh_edits = self.session.mesh_edit_count();
+                }
             }
             Err(e) => {
                 d.scene = SceneCopy::Failed;
@@ -239,6 +260,14 @@ impl AppState {
     /// path when saved.
     pub(crate) fn save_report(&mut self) -> Option<PathBuf> {
         self.ensure_scene_copy();
+        if self
+            .ui
+            .report
+            .as_ref()
+            .is_some_and(|d| d.choices.model && d.scene == SceneCopy::NotYet)
+        {
+            self.toast(ToastKind::Warn, S::REPORT_SCENE_WAITS);
+        }
         let d = self.ui.report.as_mut()?;
         let path = match d.save_to.clone() {
             Some(p) => p,

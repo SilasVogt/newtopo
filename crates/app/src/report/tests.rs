@@ -47,6 +47,7 @@ fn contents(model: bool) -> Contents {
         mesh_edits: s.mesh_edit_count(),
         system: format!("OS: TestOS\nCPU: {SYSTEM_MARK}\n"),
         system_summary: "TestOS · TestGPU · 16 GB".into(),
+        activity: None,
         model: if model {
             vec![ModelFile {
                 name: "model/tube.step".into(),
@@ -664,4 +665,22 @@ fn dates_sizes_and_labels() {
     assert_eq!(op_label("grid"), "Surface Grid");
     assert_eq!(op_name(&Op::PurgeDormant), "purge_dormant");
     assert_eq!(encode("a b/ü"), "a%20b%2F%C3%BC");
+}
+
+/// The running computation stays in the prompt's error lines when the
+/// backtrace alone fills them (it goes before the backtrace).
+#[test]
+fn the_computation_line_survives_a_long_backtrace() {
+    let mut c = contents(false);
+    let f = c.failure.as_mut().unwrap();
+    f.backtrace = (0..200).map(|i| format!("{i}: frame\n")).collect();
+    c.activity = Some("Running when the report was made: Connect, for 41.0 s".into());
+    let p = agent_prompt(&c, &Choices::default(), "r.zip");
+    assert!(
+        p.contains("Running when the report was made: Connect"),
+        "{p}"
+    );
+    let e = error_file(&c);
+    let at = e.find("Running when").unwrap();
+    assert!(at < e.find("Backtrace:").unwrap(), "before the backtrace");
 }

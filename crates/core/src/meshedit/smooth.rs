@@ -369,6 +369,7 @@ pub fn relax(mesh: &EditMesh, sel: &Selection, p: &RelaxParams) -> Result<EditOu
         };
         let mut stuck = 0usize;
         for _ in 0..p.iterations {
+            crate::cancel::check();
             let snap: Vec<DVec3> = chain.iter().map(|&v| w.pos[v as usize]).collect();
             let sprov: Vec<Prov> = chain.iter().map(|&v| w.prov[v as usize].clone()).collect();
             for i in 0..n {

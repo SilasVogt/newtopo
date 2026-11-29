@@ -219,6 +219,7 @@ fn evaluate_inner(
     let mut s1s: Vec<std::sync::Arc<face::Stage1>> = Vec::with_capacity(nf);
     let mut s1keys: Vec<u64> = Vec::with_capacity(nf);
     for f in ctx.topo.face_ids() {
+        crate::cancel::check();
         let splits: Vec<&crate::doc::SplitLine> = doc
             .split_lines
             .iter()
@@ -295,6 +296,7 @@ fn evaluate_inner(
     let gen_lines = |plans: &BodyPlans, with_cuts: bool| -> Vec<Vec<GLine>> {
         let mut per_face: Vec<Vec<GLine>> = vec![vec![]; nf];
         for f in ctx.topo.face_ids() {
+            crate::cancel::check();
             let fg = ctx.face(f);
             let s1 = &s1s[f.idx()];
             let out = &mut per_face[f.idx()];
@@ -316,6 +318,7 @@ fn evaluate_inner(
     if needs_known {
         let pass1 = gen_lines(&plans, false);
         for f in ctx.topo.face_ids() {
+            crate::cancel::check();
             let st3 = stage3_cached(
                 ctx,
                 cache,
@@ -381,6 +384,7 @@ fn evaluate_inner(
     #[allow(unused_mut)]
     let mut faces: Vec<FaceRes> = Vec::with_capacity(nf);
     for f in ctx.topo.face_ids() {
+        crate::cancel::check();
         let (arr, glued) = stage3_cached(
             ctx,
             cache,
@@ -454,6 +458,7 @@ fn evaluate_inner(
         .filter(|&r| mesh.regions[r].alive)
         .collect();
     for r in start {
+        crate::cancel::check();
         if !mesh.regions[r].alive {
             continue;
         }
@@ -504,6 +509,7 @@ fn evaluate_inner(
     // UV orientation check of every final polygon (the reliable flip test
     // for polygons that span a lot of curvature).
     for (r, walks) in mesh.all_region_walks() {
+        crate::cancel::check();
         if !mesh.regions[r].alive || walks.len() != 1 {
             continue;
         }

@@ -196,6 +196,9 @@ pub enum Outcome {
     Refused,
     /// The engine failed (a caught panic).
     Failed,
+    /// The user cancelled it while it computed (SPEC §5.12). The document
+    /// did not change; replaying it repeats the long computation.
+    Cancelled,
 }
 
 impl Outcome {
@@ -204,6 +207,7 @@ impl Outcome {
             Outcome::Applied => "applied",
             Outcome::Refused => "refused",
             Outcome::Failed => "failed",
+            Outcome::Cancelled => "cancelled",
         }
     }
 }
@@ -546,6 +550,23 @@ pub struct Contents {
     /// One line for the dialog ("Windows 11 · RTX 4070 · 32 GB").
     pub system_summary: String,
     pub model: Vec<ModelFile>,
+    /// The long computation running when the report was made, or the last
+    /// one and how it ended (SPEC §5.12).
+    pub activity: Option<String>,
+}
+
+/// `error.txt` for a report's contents.
+pub fn error_file(c: &Contents) -> String {
+    let s = error_text(c.failure.as_ref());
+    let Some(a) = &c.activity else {
+        return s;
+    };
+    // Before the backtrace, so the prompt's first lines keep it.
+    let line = clean(&format!("{a}\n"));
+    match s.find("\nBacktrace:\n") {
+        Some(i) => format!("{}{line}{}", &s[..i + 1], &s[i + 1..]),
+        None => s + &line,
+    }
 }
 
 /// `error.txt`.
@@ -589,7 +610,7 @@ pub fn error_text(f: Option<&Failure>) -> String {
 /// The report's files for these choices, in zip order.
 pub fn parts(c: &Contents, ch: &Choices) -> Vec<Part> {
     let mut out = vec![
-        Part::text("error.txt", error_text(c.failure.as_ref())),
+        Part::text("error.txt", error_file(c)),
         Part::text("log.txt", c.log.clone()),
     ];
     if ch.steps {
@@ -937,10 +958,7 @@ pub fn agent_prompt(c: &Contents, ch: &Choices, zip: &str) -> String {
          and mentions this report.\n"
     ));
     s.push_str("\n## Error\n```\n");
-    s.push_str(&head_lines(
-        &error_text(c.failure.as_ref()),
-        PROMPT_ERROR_LINES,
-    ));
+    s.push_str(&head_lines(&error_file(c), PROMPT_ERROR_LINES));
     s.push_str("\n```\n");
     if ch.steps {
         if c.steps_json.len() <= PROMPT_STEPS_MAX {

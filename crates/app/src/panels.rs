@@ -139,10 +139,12 @@ impl AppState {
 
     fn set_body_visible(&mut self, id: BodyId, visible: bool) {
         if self.doc.has_scene() {
-            if visible {
-                self.view.hidden.remove(&id);
-            }
-            self.apply(Op::SetBodyVisible { body: id, visible });
+            // Showing it also ends a view-only hide (H), once accepted.
+            self.apply_then(Op::SetBodyVisible { body: id, visible }, move |st, _| {
+                if visible {
+                    st.view.hidden.remove(&id);
+                }
+            });
         } else if visible {
             self.view.hidden.remove(&id);
             self.local.body_hidden_demo.remove(&id);
@@ -186,15 +188,19 @@ impl AppState {
             return;
         }
         let n = self.layer_rows().len() + 1;
-        if let Some(o) = self.apply(Op::CreateLayer {
-            name: format!("Layer {n}"),
-        }) && let Some(id) = o.created
-        {
-            // Start renaming the new layer right away.
-            self.ui.outliner.renaming =
-                Some((RenameTarget::Layer(LayerId(id)), format!("Layer {n}")));
-            self.ui.outliner.focus_rename = true;
-        }
+        self.apply_then(
+            Op::CreateLayer {
+                name: format!("Layer {n}"),
+            },
+            move |st, o| {
+                if let Some(id) = o.created {
+                    // Start renaming the new layer right away.
+                    st.ui.outliner.renaming =
+                        Some((RenameTarget::Layer(LayerId(id)), format!("Layer {n}")));
+                    st.ui.outliner.focus_rename = true;
+                }
+            },
+        );
     }
 
     fn delete_layer(&mut self, id: LayerId) {
@@ -345,16 +351,17 @@ impl AppState {
                     });
                 }
                 OutlinerAction::BodyLocked(id, v) if self.doc.has_scene() => {
-                    if self
-                        .apply(Op::SetBodyLocked {
+                    self.apply_then(
+                        Op::SetBodyLocked {
                             body: id,
                             locked: v,
-                        })
-                        .is_some()
-                        && v
-                    {
-                        self.sel.objects.remove(&id);
-                    }
+                        },
+                        move |st, _| {
+                            if v {
+                                st.sel.objects.remove(&id);
+                            }
+                        },
+                    );
                 }
                 OutlinerAction::SetActive(id) => {
                     if self.doc.has_scene() {
@@ -717,9 +724,16 @@ impl AppState {
     }
 
     fn total_stats(&mut self) -> MeshStats {
-        if let Some(scene) = self.doc.scene.as_mut()
+        if self.doc.has_scene() && !self.may_evaluate() {
+            // Reading would evaluate on this thread and wait for the
+            // running computation (SPEC §5.12): show the last numbers.
+            if let Some(s) = self.compute.reads.stats {
+                return s;
+            }
+        } else if let Some(scene) = self.doc.scene.as_mut()
             && let Ok(s) = guard(|| scene.stats())
         {
+            self.compute.reads.stats = Some(s);
             return s;
         }
         self.topo_stats(|_, _| true)
@@ -750,12 +764,18 @@ impl AppState {
         }
         let total = self.total_stats();
         let sel = self.selection_stats();
-        let dormant = self
-            .doc
-            .scene
-            .as_mut()
-            .and_then(|s| guard(|| s.dormant_edits().len()).ok())
-            .unwrap_or(0);
+        let dormant = if self.may_evaluate() {
+            let n = self
+                .doc
+                .scene
+                .as_mut()
+                .and_then(|s| guard(|| s.dormant_edits().len()).ok())
+                .unwrap_or(0);
+            self.compute.reads.dormant = n;
+            n
+        } else {
+            self.compute.reads.dormant
+        };
         let show = self.prefs.stats.show;
         let p = self.prefs.stats.clone();
         let rows: Vec<(&str, usize, usize, bool)> = vec![
@@ -870,6 +890,8 @@ impl AppState {
 
     pub fn history_ui(&mut self, ui: &mut Ui) {
         let pal = self.pal;
+        let may_evaluate = self.may_evaluate();
+        let last_reasons = self.compute.reads.dormant_reasons.clone();
         let Some(scene) = self.doc.scene.as_mut() else {
             ui.add_space(8.0);
             ui.label(RichText::new(S::EMPTY_HISTORY).color(pal.text_dim));
@@ -882,9 +904,15 @@ impl AppState {
                 scene.doc().phase_overrides.clone(),
             )
         });
-        let reasons: std::collections::BTreeMap<u32, String> = guard(|| scene.dormant_reasons())
-            .map(|v| v.into_iter().collect())
-            .unwrap_or_default();
+        // Not evaluated here while that would wait for a computation
+        // (SPEC §5.12): the last reasons are shown.
+        let reasons_list = if may_evaluate {
+            guard(|| scene.dormant_reasons()).unwrap_or_default()
+        } else {
+            last_reasons
+        };
+        self.compute.reads.dormant_reasons = reasons_list.clone();
+        let reasons: std::collections::BTreeMap<u32, String> = reasons_list.into_iter().collect();
         let dormant: BTreeSet<u32> = reasons.keys().copied().collect();
         let (rules, edits, phase) = match data {
             Ok(d) => d,
@@ -1000,7 +1028,9 @@ impl AppState {
                     .on_hover_text(format!("{}  ({})", cmd.label(), self.keymap.label(cmd)));
                 if r.clicked() {
                     if self.tool.active == t {
-                        self.tool.active = Tool::Select;
+                        // Leaving the tool as Esc does (an Iso line's
+                        // worker is cancelled with it).
+                        self.activate_tool(Tool::Select);
                     } else {
                         self.activate_tool(t);
                     }
@@ -1092,7 +1122,9 @@ impl AppState {
                             egui::Button::new(S::CUT_UNDO_POINT),
                         )
                         .clicked()
+                        && !self.refuse_if_busy()
                     {
+                        // The path may be the one computing as a Cut.
                         self.tool.cut.pop();
                     }
                 });

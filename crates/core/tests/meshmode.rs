@@ -582,3 +582,22 @@ fn project_to_cad_lands_on_the_face() {
         vec![None]
     );
 }
+
+/// A body with mesh edits is evaluated only when its evaluation is: the
+/// dormant-edit readers evaluate it even though `output` shows the edited
+/// mesh (the app relies on `is_evaluated` to know a read computes nothing).
+#[test]
+fn a_loaded_mesh_edited_scene_is_not_evaluated_until_its_bodies_are() {
+    let (mut s, b) = gridded_box();
+    let m = s.editable_mesh(b).unwrap();
+    s.set_meshes(vec![(b, Some(edited(&m)))]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("edited.ntopo");
+    s.save(&p).unwrap();
+    let mut l = newtopo_core::Scene::load(Arc::new(MockKernel::new()), &p).unwrap();
+    let b = l.body_ids()[0];
+    assert!(l.has_mesh_edits(b));
+    assert!(!l.is_evaluated(), "nothing evaluated yet");
+    l.dormant_edits();
+    assert!(l.is_evaluated(), "reading dormant edits evaluated it");
+}

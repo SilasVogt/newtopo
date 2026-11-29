@@ -382,7 +382,7 @@ impl AppState {
     }
 
     pub fn poll_jobs(&mut self, ctx: &egui::Context) {
-        if self.jobs.held_import.is_some() && !self.doc.in_preview() {
+        if self.jobs.held_import.is_some() && !self.doc.in_preview() && self.compute.kernel_free() {
             let (path, file, choices) = self.jobs.held_import.take().expect("held");
             self.finish_import(&path, file, choices);
         }
@@ -517,6 +517,13 @@ impl AppState {
         if self.doc.in_preview() {
             self.jobs.held_import = Some((path.to_path_buf(), file, choices));
             self.toast(ToastKind::Info, S::IMPORT_WAITS_FOR_PREVIEW);
+            return;
+        }
+        if !self.compute.kernel_free() {
+            // Added to the scene the computation started from, the
+            // computation's result would drop it again.
+            self.jobs.held_import = Some((path.to_path_buf(), file, choices));
+            self.toast(ToastKind::Info, S::IMPORT_WAITS_FOR_COMPUTE);
             return;
         }
         let mut report = ImportReport {
@@ -697,6 +704,9 @@ impl AppState {
                 None => return,
             },
         };
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         let _action = crate::report::crash::action("Open");
         crate::report::scrub::know_file(&path);
         match self.doc.open(&path) {
@@ -734,6 +744,9 @@ impl AppState {
     pub fn save(&mut self, save_as: bool) {
         if !self.doc.has_scene() {
             self.toast(ToastKind::Info, S::TOAST_NO_SCENE);
+            return;
+        }
+        if self.refuse_unless_kernel_free() {
             return;
         }
         if self.blocked_by_preview() {
@@ -787,6 +800,12 @@ impl AppState {
         if self.screenshot_mode || self.prefs.autosave_minutes == 0 {
             return;
         }
+        // Writing needs the CAD kernel, which a running computation may
+        // hold for long: autosave waits (the deadline stays, so it runs
+        // once the computation ends).
+        if !self.compute.kernel_free() {
+            return;
+        }
         // Wake up for the deadline even when the user is idle.
         if let Some(wait) = autosave_wait(
             self.doc.is_dirty(),
@@ -828,6 +847,9 @@ impl AppState {
     }
 
     fn recover(&mut self, autosave: &Path) {
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         let original = autosave
             .to_str()
             .and_then(|s| s.strip_suffix(".autosave"))
@@ -878,6 +900,12 @@ impl AppState {
     /// Owned export data for the selected objects, or every object
     /// (hidden ones included) when nothing is selected (SPEC §8.3, §9.3).
     pub fn export_items(&mut self) -> Option<Vec<ExportItem>> {
+        // The drawn outputs may be behind the document while the kernel
+        // is held (the view is not rebuilt then): nothing is exported
+        // (callers refuse first, with a reason).
+        if !self.compute.kernel_free() {
+            return None;
+        }
         // The output cache is otherwise refreshed only when the viewport is
         // drawn; a hidden viewport must not leave discarded geometry in it.
         self.ensure_view_data();
@@ -903,6 +931,9 @@ impl AppState {
     }
 
     fn run_export(&mut self, d: ExportDialog) {
+        if self.refuse_unless_kernel_free() {
+            return;
+        }
         let (ext, filter) = match d.format {
             Format::Obj => ("obj", "OBJ"),
             Format::Glb => ("glb", "glTF binary"),
@@ -926,7 +957,7 @@ impl AppState {
 
     /// Export to `path` on a worker thread (no file dialog).
     pub fn export_to(&mut self, path: PathBuf, d: ExportDialog) {
-        if self.blocked_by_preview() {
+        if self.blocked_by_preview() || self.refuse_unless_kernel_free() {
             return;
         }
         crate::report::scrub::know_file(&path);
@@ -1046,6 +1077,15 @@ impl AppState {
         }
     }
 
+    /// The user confirmed `c`: apply its ops with `confirmed: true` (one
+    /// undo step when several), then, once accepted, what the tool that
+    /// asked does after its op (SPEC §5.12: only on acceptance).
+    pub fn confirm_accepted(&mut self, c: crate::app::Confirm) {
+        let ops: Vec<Op> = c.ops.into_iter().map(with_confirmed).collect();
+        let done = ops.clone();
+        self.apply_group_then(ops, false, move |st, _| st.after_confirmed(&done));
+    }
+
     pub fn dialogs_ui(&mut self, ctx: &egui::Context) {
         let pal = self.pal;
         let active = self.active_modal();
@@ -1067,14 +1107,11 @@ impl AppState {
                     None => {}
                 }
             });
-            if ok {
+            // While a computation runs the confirmed ops would be refused:
+            // the dialog stays until they can run.
+            if ok && !self.refuse_if_busy() {
                 self.ui.confirm = None;
-                let ops: Vec<Op> = c.ops.into_iter().map(with_confirmed).collect();
-                if ops.len() == 1 {
-                    self.apply(ops.into_iter().next().expect("op"));
-                } else {
-                    self.apply_group(ops);
-                }
+                self.confirm_accepted(c);
             } else if close {
                 self.ui.confirm = None;
             }
@@ -1164,7 +1201,10 @@ impl AppState {
                     }
                 });
             });
-            if let Some(p) = recover {
+            // The offer stays while recovering would be refused.
+            if let Some(p) = recover
+                && !self.refuse_unless_kernel_free()
+            {
                 self.ui.recovery.clear();
                 self.recover(&p);
             } else if discard_all {
