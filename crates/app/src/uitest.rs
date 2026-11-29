@@ -3721,3 +3721,25 @@ fn cancelled_redo_and_discard_change_nothing() {
         &previewed
     ));
 }
+
+/// Quitting while a computation runs keeps the autosaves of unsaved work
+/// (the scene is let go before cleanup, but the dirty state is read first).
+#[test]
+fn quitting_during_a_computation_keeps_the_autosave_of_unsaved_work() {
+    let (mut h, _) = mesh_harness(false);
+    h.app.st.compute.sync = true;
+    h.app.st.apply(newtopo_core::Op::SetAutofill { on: false });
+    h.app.st.apply_preview();
+    assert!(h.app.st.doc.is_dirty());
+    let dir = tempfile::tempdir().unwrap();
+    let autosave = dir.path().join("untitled.ntopo.autosave");
+    std::fs::write(&autosave, b"x").unwrap();
+    h.app.st.owned_autosaves.insert(autosave.clone());
+    let hold = hold_next_compute(&mut h);
+    h.app.st.apply(grid_op(0, 4));
+    assert!(h.app.st.compute.busy());
+    h.app.st.screenshot_mode = false;
+    h.app.on_exit();
+    assert!(autosave.exists(), "the unsaved work's autosave stays");
+    release(&hold);
+}

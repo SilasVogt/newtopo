@@ -78,6 +78,7 @@ pub fn stay_on_surface(
         crate::cancel::check();
         let pts: Vec<DVec3> = vs.iter().map(|&v| m.positions[v as usize]).collect();
         let res = project(*f, &pts);
+        crate::cancel::check();
         for (k, &v) in vs.iter().enumerate() {
             if let Some(Some(q)) = res.get(k)
                 && q.is_finite()
@@ -94,6 +95,7 @@ pub fn stay_on_surface(
     let tool_pos = m.positions.clone();
     let (mut put, mut held) = (0usize, 0usize);
     for (&v, &(d, q)) in &best {
+        crate::cancel::check();
         if d <= 1e-12 * diag {
             continue;
         }

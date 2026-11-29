@@ -1356,7 +1356,7 @@ impl AppState {
         let job_op = op.clone();
         let job_params = params.clone();
         let opening = opens.is_some();
-        self.start_compute(
+        let started = self.start_compute(
             op.tool.title(),
             move |s: &mut Scene| {
                 let mut w = mesh_work(&job_op, &job_params, amend, Some(s), panics);
@@ -1391,20 +1391,27 @@ impl AppState {
                     st.mesh_finish(op, amend, new_run, opens, w, store, params);
                 }
                 // Cancelled or failed as a whole: nothing was stored.
-                Err(_) if new_run => {
-                    // The live values now belonged to this run, which made
-                    // nothing to adjust (as after a refused new run).
-                    st.mm.last = None;
-                }
-                Err(_) => {
-                    // A redo with new values: the panel goes back to the
-                    // values of what is shown, so Apply keeps what it says.
-                    if let Some(p) = st.mm.shown_params.clone() {
-                        st.mm.params = p;
-                    }
-                }
+                Err(_) => st.mesh_not_run(new_run),
             },
         );
+        // It could not start at all (no worker): the same as a cancel.
+        if !started {
+            self.mesh_not_run(new_run);
+        }
+    }
+
+    /// A tool's run that stored nothing as a whole (cancelled, failed, or
+    /// not started).
+    fn mesh_not_run(&mut self, new_run: bool) {
+        if new_run {
+            // The live values now belonged to this run, which made nothing
+            // to adjust (as after a refused new run).
+            self.mm.last = None;
+        } else if let Some(p) = self.mm.shown_params.clone() {
+            // A redo with new values: the panel goes back to the values of
+            // what is shown, so Apply keeps what it says.
+            self.mm.params = p;
+        }
     }
 
     /// Store what [`mesh_work`] computed for `op` (see

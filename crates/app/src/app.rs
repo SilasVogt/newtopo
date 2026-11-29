@@ -525,6 +525,9 @@ impl App {
 
     pub fn on_exit(&mut self) {
         let st = &mut self.st;
+        // Read before the scene may be let go below (no scene reads as
+        // clean).
+        let dirty = st.doc.is_dirty();
         // Quitting during a computation (SPEC §5.12): its result is
         // dropped. A worker may be inside a kernel call; dropping the scene
         // here would unload its bodies through that busy kernel and hold
@@ -544,7 +547,7 @@ impl App {
         );
         // Keep the autosave if work is unsaved (the window can close
         // without the prompt when the OS kills it).
-        if !st.doc.is_dirty() {
+        if !dirty {
             crate::jobs::remove_autosaves(st);
         }
         log::info!("newtopo exiting");
