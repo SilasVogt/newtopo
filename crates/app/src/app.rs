@@ -866,6 +866,11 @@ impl AppState {
             self.before_vd = None;
             return;
         }
+        // Evaluating the document before the preview needs the CAD kernel
+        // (see `ensure_view_data`).
+        if self.compute.kernel_busy() {
+            return;
+        }
         let params = self.display_params();
         let key = (self.doc.revision, params.clone());
         if self.before_vd.as_ref().is_some_and(|(k, _, _)| *k == key) {
@@ -901,6 +906,12 @@ impl AppState {
         let params = self.display_params();
         let key = (self.doc.revision, params.clone(), self.demo.is_some());
         if self.vd_key.as_ref() == Some(&key) {
+            return;
+        }
+        // Building the view asks the CAD kernel (Connect arrows), which a
+        // running computation may hold for long (SPEC §5.12): a display
+        // change shows once it ends. The document can't change meanwhile.
+        if self.vd_key.is_some() && self.compute.kernel_busy() {
             return;
         }
         if params.mesh {

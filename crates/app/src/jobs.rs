@@ -382,7 +382,8 @@ impl AppState {
     }
 
     pub fn poll_jobs(&mut self, ctx: &egui::Context) {
-        if self.jobs.held_import.is_some() && !self.doc.in_preview() && !self.compute.busy() {
+        if self.jobs.held_import.is_some() && !self.doc.in_preview() && !self.compute.kernel_busy()
+        {
             let (path, file, choices) = self.jobs.held_import.take().expect("held");
             self.finish_import(&path, file, choices);
         }
@@ -519,7 +520,7 @@ impl AppState {
             self.toast(ToastKind::Info, S::IMPORT_WAITS_FOR_PREVIEW);
             return;
         }
-        if self.compute.busy() {
+        if self.compute.kernel_busy() {
             // Added to the scene the computation started from, the
             // computation's result would drop it again.
             self.jobs.held_import = Some((path.to_path_buf(), file, choices));

@@ -232,6 +232,9 @@ impl AppState {
                     data: Data::Bytes(bytes.into()),
                 });
                 d.scene = SceneCopy::Done;
+                // A zip saved before the copy lacks it (the copy can wait
+                // for a running computation, SPEC §5.12).
+                d.saved = None;
             }
             Err(e) => {
                 d.scene = SceneCopy::Failed;

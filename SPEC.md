@@ -830,10 +830,14 @@ it.
 - **The CAD kernel serves one call at a time** (§3.4), and a computation
   may be inside a long one. So while a computation runs, or a cancelled
   one has not stopped yet, the UI thread makes no kernel calls: the Iso
-  line and Cut's snapping under the pointer pause, autosave waits (it runs
-  once the computation ends), the report adds the open scene's copy only
-  then (saving the report before says so), and input that changes the
-  document stays refused ("A cancelled computation is still stopping").
+  line and Cut's snapping under the pointer pause, a display change
+  (wireframe, preview display, hiding, the compare view) shows once the
+  computation ends, autosave and a finished import wait until then, the
+  report adds the open scene's copy only then (saving the report before
+  says so), and input that changes the document stays refused ("A
+  cancelled computation is still stopping"). The Iso preview's own worker
+  makes only short calls, so a new pointer position waits at most for one
+  of them.
 - An engine failure (panic) in a computation keeps the document as it was
   and is reported like any caught engine panic (§5.11).
 - The problem report names the computation that was running when it was
