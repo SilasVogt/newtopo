@@ -335,8 +335,13 @@ pub fn from_scene(scene: &mut Scene, p: &DisplayParams) -> ViewData {
             })
             .unwrap_or_default();
             let m = e.transform;
-            // One pass for the body; flat patches have none.
-            let infos = guard(|| scene.bend_infos(e.id, &p)).unwrap_or_default();
+            // One pass for the body; flat patches have none. If it panics,
+            // patch by patch, so only the patch at fault has no arrow.
+            let infos = guard(|| scene.bend_infos(e.id, &p)).unwrap_or_else(|_| {
+                p.iter()
+                    .map(|i| guard(|| scene.bend_info(&i.id)).ok().flatten())
+                    .collect()
+            });
             for (info, bi) in p.iter().zip(infos) {
                 let Some(bi) = bi else {
                     continue;
