@@ -61,10 +61,11 @@ impl Drop for BodyCache {
 struct EvalEntry {
     fp: u64,
     ev: Arc<BodyEval>,
-    /// How many validation issues of `ev` block an op (all but fan
-    /// fallbacks), once known. It travels with `ev`: a new evaluation is a
-    /// new entry, so the count can't outlive the evaluation it describes.
-    blocking: Option<usize>,
+    /// The validation issues of `ev` that block an op (all but fan
+    /// fallbacks), each with its CAD face, once known. They travel with
+    /// `ev`: a new evaluation is a new entry, so the list can't outlive the
+    /// evaluation it describes.
+    blocking: Option<Vec<BlockKey>>,
 }
 
 /// The fingerprints ([`Scene::fingerprint_of`]) of one document, per body.
@@ -474,7 +475,7 @@ impl Scene {
             .map(|b| b.id)
             .filter(|b| self.bodies.contains_key(b) && !doc.meshes.contains_key(b))
             .collect();
-        let mut fresh: Vec<(BodyId, u64, BodyEval, usize)> = Vec::new();
+        let mut fresh: Vec<(BodyId, u64, BodyEval, Vec<BlockKey>)> = Vec::new();
         let mut fps: Vec<(BodyId, u64)> = Vec::new();
         for b in ids {
             crate::cancel::check();
@@ -483,7 +484,7 @@ impl Scene {
             if self.evals.get(&b).is_some_and(|e| e.fp == fp_new) {
                 continue;
             }
-            let before = self.blocking_count(b);
+            let before = self.blocking_issues(b);
             let ev = match self
                 .stashed
                 .take()
@@ -499,13 +500,14 @@ impl Scene {
                 .into_iter()
                 .filter(|i| i.kind != eval::IssueKind::FanFallback)
                 .collect();
-            if issues.len() > before {
+            if issues.len() > before.len() {
+                let added = first_added(&issues, &ev.mesh, before);
                 return Err(Refusal::new(format!(
                     "can't do that: {}",
-                    issue_reason(&issues[0])
+                    self.added_reason(&doc, b, &ev.mesh, added)
                 )));
             }
-            let blocking = issues.len();
+            let blocking = block_keys(&issues, Some(&ev.mesh));
             fresh.push((b, fp_new, ev, blocking));
         }
         self.commit(doc);
@@ -525,37 +527,76 @@ impl Scene {
         Ok(())
     }
 
-    /// How many validation issues of the body's current output block an op
-    /// (all but fan fallbacks): what [`Scene::validate`] would find, read
-    /// from the evaluation's entry once it was counted (by the gate that
-    /// accepted it, or by an earlier call).
-    fn blocking_count(&mut self, b: BodyId) -> usize {
-        let blocking = |v: Vec<Issue>| {
-            v.into_iter()
-                .filter(|i| i.kind != eval::IssueKind::FanFallback)
-                .count()
-        };
+    /// Blocking issues of a body's current output (all but fan
+    /// fallbacks), each with its CAD face: what [`Scene::validate`] would
+    /// find, read from the evaluation's entry once it was listed (by the
+    /// gate that accepted it, or by an earlier call).
+    fn blocking_issues(&mut self, b: BodyId) -> Vec<BlockKey> {
         if self.has_mesh_edits(b) {
-            return blocking(self.mesh_issues(b));
+            let issues = self.mesh_issues(b);
+            return block_keys(&issues, self.output_of(b));
         }
         if self.eval(b).is_none() {
-            return 0;
+            return vec![];
         }
         let e = &self.evals[&b];
         let ctx = &self.bodies[&b].ctx;
-        if let Some(n) = e.blocking {
+        if let Some(k) = &e.blocking {
             debug_assert_eq!(
-                n,
-                blocking(eval::validate_body(ctx, &e.ev)),
-                "stale blocking count"
+                *k,
+                block_keys(&eval::validate_body(ctx, &e.ev), Some(&e.ev.mesh)),
+                "stale blocking issues"
             );
-            return n;
+            return k.clone();
         }
-        let n = blocking(eval::validate_body(ctx, &e.ev));
+        let k = block_keys(&eval::validate_body(ctx, &e.ev), Some(&e.ev.mesh));
         if let Some(e) = self.evals.get_mut(&b) {
-            e.blocking = Some(n);
+            e.blocking = Some(k.clone());
         }
-        n
+        k
+    }
+
+    /// How many validation issues of the body's current output block an op.
+    #[cfg(test)]
+    fn blocking_count(&mut self, b: BodyId) -> usize {
+        self.blocking_issues(b).len()
+    }
+
+    /// Toast text for an issue an op would add. If the op puts spread lines
+    /// on a face and a polygon folds, it says what helps: segments on the
+    /// curved edge they bulge past, or another count.
+    fn added_reason(
+        &self,
+        doc: &Document,
+        b: BodyId,
+        mesh: &OutputMesh,
+        issue: &Issue,
+    ) -> &'static str {
+        let ctx = &self.bodies[&b].ctx;
+        let faces: Vec<FaceId> = doc
+            .rules
+            .iter()
+            .filter(|r| !self.doc.rules.contains(r))
+            .filter(|r| {
+                matches!(
+                    r.rule,
+                    Rule::Connect { .. } | Rule::Grid { .. } | Rule::Slice { .. }
+                )
+            })
+            .flat_map(|r| eval::rule_faces(&r.rule, b, ctx))
+            .collect();
+        if issue.kind == eval::IssueKind::Flipped
+            && !faces.is_empty()
+            && let Some(f) = issue_face(mesh, issue)
+        {
+            return if faces.contains(&f) {
+                "a polygon would fold over with this many lines; try another count"
+            } else {
+                "a neighbouring face would fold over: its curved edge has too few \
+                 segments. Add lines to the faces along that edge first"
+            };
+        }
+        issue_reason(issue)
     }
 
     /// Keep an evaluation computed for a candidate document (saves the
@@ -1409,6 +1450,43 @@ pub fn rule_owns(r: &Rule, p: &PatchId) -> bool {
     }
 }
 
+/// A blocking issue as the gate compares it: its kind and CAD face.
+type BlockKey = (eval::IssueKind, Option<FaceId>);
+
+/// The blocking issues (all but fan fallbacks) of `mesh`, as keys.
+fn block_keys(issues: &[Issue], mesh: Option<&OutputMesh>) -> Vec<BlockKey> {
+    issues
+        .iter()
+        .filter(|i| i.kind != eval::IssueKind::FanFallback)
+        .map(|i| (i.kind, mesh.and_then(|m| issue_face(m, i))))
+        .collect()
+}
+
+/// CAD face of the polygon an issue is about.
+fn issue_face(mesh: &OutputMesh, i: &Issue) -> Option<FaceId> {
+    i.polygon
+        .and_then(|p| mesh.polygons.get(p as usize))
+        .map(|p| p.face)
+}
+
+/// The first issue that wasn't there before (a body can have old ones, for
+/// example from its import), or the first of all.
+fn first_added<'a>(issues: &'a [Issue], mesh: &OutputMesh, mut before: Vec<BlockKey>) -> &'a Issue {
+    issues
+        .iter()
+        .find(|i| {
+            let key = (i.kind, issue_face(mesh, i));
+            match before.iter().position(|o| *o == key) {
+                Some(k) => {
+                    before.swap_remove(k);
+                    false
+                }
+                None => true,
+            }
+        })
+        .unwrap_or(&issues[0])
+}
+
 /// Toast text for a validation issue that blocks an op.
 pub fn issue_reason(i: &Issue) -> &'static str {
     use eval::IssueKind::*;
@@ -1445,6 +1523,43 @@ fn adopt_body(snap: &mut Document, entry: &BodyEntry, layer: &Layer, next_id: u3
     snap.next_id = snap.next_id.max(next_id);
     if snap.settings.units != units {
         snap.settings.units = units.to_owned();
+    }
+}
+
+#[cfg(test)]
+mod added_issue_tests {
+    use super::*;
+    use crate::mesh::OutPolygon;
+    use eval::IssueKind::{self, *};
+
+    #[test]
+    fn the_reason_is_about_an_issue_the_op_adds() {
+        let poly = |f| OutPolygon {
+            verts: vec![],
+            face: FaceId(f),
+            normals: vec![],
+            fan_fallback: false,
+        };
+        let mesh = OutputMesh {
+            polygons: vec![poly(7), poly(8)],
+            ..Default::default()
+        };
+        let issue = |kind: IssueKind, polygon| Issue {
+            kind,
+            message: String::new(),
+            polygon,
+            vertices: vec![],
+        };
+        // The body already had a flipped polygon on face 7.
+        let issues = [
+            issue(Flipped, Some(0)),
+            issue(NonManifold, None),
+            issue(Flipped, Some(1)),
+        ];
+        let old = vec![(Flipped, Some(FaceId(7)))];
+        assert_eq!(first_added(&issues, &mesh, old).kind, NonManifold);
+        let old = vec![(Flipped, Some(FaceId(7))), (NonManifold, None)];
+        assert_eq!(first_added(&issues, &mesh, old).polygon, Some(1));
     }
 }
 
@@ -1759,11 +1874,6 @@ mod cache_tests {
     fn check(s: &mut Scene, what: &str) {
         let doc = s.doc_arc();
         let mut total = MeshStats::default();
-        let blocking = |v: Vec<Issue>| {
-            v.into_iter()
-                .filter(|i| i.kind != eval::IssueKind::FanFallback)
-                .count()
-        };
         for b in s.body_ids() {
             assert_eq!(
                 s.fingerprint(b),
@@ -1775,16 +1885,25 @@ mod cache_tests {
                 s.cad_fingerprint(&doc, b),
                 "{what}: CAD fingerprint"
             );
-            let (n, st) = match doc.meshes.get(&b) {
-                Some(m) => (blocking(s.mesh_issues(b)), m.0.to_output().stats()),
+            let (keys, st) = match doc.meshes.get(&b) {
+                Some(m) => {
+                    let issues = s.mesh_issues(b);
+                    let cad = {
+                        let ctx = &s.bodies[&b].ctx;
+                        let mut cache = eval::cache::EvalCache::default();
+                        eval::evaluate_with(ctx, &doc, b, &mut cache).mesh
+                    };
+                    (block_keys(&issues, Some(&cad)), m.0.to_output().stats())
+                }
                 None => {
                     let ctx = &s.bodies[&b].ctx;
                     let mut cache = eval::cache::EvalCache::default();
                     let ev = eval::evaluate_with(ctx, &doc, b, &mut cache);
-                    (blocking(eval::validate_body(ctx, &ev)), ev.mesh.stats())
+                    let issues = eval::validate_body(ctx, &ev);
+                    (block_keys(&issues, Some(&ev.mesh)), ev.mesh.stats())
                 }
             };
-            assert_eq!(s.blocking_count(b), n, "{what}: blocking count");
+            assert_eq!(s.blocking_issues(b), keys, "{what}: blocking issues");
             total += st;
         }
         assert_eq!(s.stats(), total, "{what}: statistics");
@@ -1958,14 +2077,17 @@ mod cache_tests {
         let (mut accepted, mut refused) = (0, 0);
         for f in [0, 2, 3, 4, 5] {
             for n_lines in [2, 3] {
-                let kept = s.evals[&b].blocking;
+                let kept = s.evals[&b].blocking.clone();
                 assert!(kept.is_some(), "the count is kept");
                 let fresh = s.fork().apply(grid(b, f, n_lines)).is_ok();
                 match s.apply(grid(b, f, n_lines)) {
                     Ok(_) => {
                         assert!(fresh);
                         accepted += 1;
-                        assert!(s.evals[&b].blocking.unwrap() <= kept.unwrap());
+                        assert!(
+                            s.evals[&b].blocking.as_ref().unwrap().len()
+                                <= kept.as_ref().unwrap().len()
+                        );
                     }
                     Err(_) => {
                         assert!(!fresh);
