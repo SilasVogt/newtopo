@@ -39,6 +39,7 @@ What [`SPEC.md`](../SPEC.md) asks for and where the implementation stands.
 
 - **Performance budgets (§4.6)** are met on the reference models (a one-patch change takes 3–21 ms) but not on very large multi-hole faces: a 106-face plate with 100 holes in one face needs ~90 ms per change (budget 16 ms). The 2,000-face rebuild budget is unmeasured (no such reference body yet).
 - **Evaluator edge cases** refused by the validation gate instead of producing output: welds/collapses into sphere/cone poles, a single radial slice of a bare torus with auto-fill on, a few collapses that would flip a face. They're refused with a reason, never silently broken.
+- **Coarse curved edges next to dense ones:** the evaluator adds midpoints to curved edges so a coarse polygon doesn't fold, but only on faces with one loop and only for folds visible in the face's UV domain. On other faces (a thin ring around a bore, for example) Connect on the neighbour is refused until the coarse edge has lines (SPEC §6.2), and some imported bodies have such folded polygons before any edit.
 - **Remove CAD edge** fills the merged polygon in a best-fit plane, not an LSCM flattening (§7 step 1).
 - **Connect** doesn't yet flag patches whose direction disagrees with their selected neighbours (the warning tint).
 - **Picking** is CPU ray casting, not the GPU id buffer of §5.2.

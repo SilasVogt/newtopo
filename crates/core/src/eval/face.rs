@@ -558,14 +558,25 @@ fn refine_boundary_hits(
             None
         };
         let span = (st.par[st.par.len() - 1] - st.par[0]).abs().max(1e-12);
-        let Some((mut f0, _)) = residual(t0) else {
+        let Some((mut f0, uv0)) = residual(t0) else {
             continue;
         };
         let mut x0 = t0;
         let mut x1 = t0 + span * 1e-4;
-        let Some((mut f1, _)) = residual(x1) else {
+        let Some((mut f1, uv1)) = residual(x1) else {
             continue;
         };
+        // The line runs along the edge (a generator on a slot's straight
+        // side): the residual is zero everywhere, so there is no crossing to
+        // refine, and the probe `x1` must not become the answer.
+        let step = if gl.plane.is_some() {
+            (ctx.edge_point(edge, x1) - ctx.edge_point(edge, t0)).length()
+        } else {
+            (uv1 - uv0).length()
+        };
+        if (f1 - f0).abs() <= 1e-6 * step {
+            continue;
+        }
         let (lo, hi) = (
             st.par[0].min(st.par[st.par.len() - 1]),
             st.par[0].max(st.par[st.par.len() - 1]),
