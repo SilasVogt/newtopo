@@ -184,9 +184,9 @@ command degrades gracefully with no scene.
     open scene was never touched. `core::cancel::check()` unwinds with a
     `Cancelled` payload via `resume_unwind`, so the panic hook (and the
     crash file) never sees a cancel; `guard`-style catches must pass it on
-    (`cancel::resume_if_cancel`). Op jobs end with `scene.prepare_output()`, so the
-    view rebuild after `adopt` evaluates nothing. Callers that need an
-    op's outcome use `apply_then` / `apply_group_then`; `apply` still
+    (`cancel::resume_if_cancel`). Op jobs end with
+    `scene.prepare_output()`, so the view rebuild after `adopt` evaluates
+    nothing. Callers that need an op's outcome use `apply_then` / `apply_group_then`; `apply` still
     returns it when the computation finished inside the call
     (`Compute::sync`, on in `--shot` runs and the UI tests). The hovered
     iso line is a `ViewJob` (dropped, and so cancelled, when the pointer
@@ -203,6 +203,19 @@ command degrades gracefully with no scene.
     adopted.
 32. **Check output mesh** (Edit menu / palette) runs `Scene::validate_all`
     and toasts the problem kinds; History tooltips show `dormant_reasons`.
+34. **What a frame reads is cached per document snapshot.** A document
+    behind an `Arc` never changes, so a cache that holds the snapshot it was
+    read from (`docstate::DocOf`, compared by pointer) is valid exactly while
+    that snapshot is current. The Statistics totals, the dormant count and
+    the dormant reasons are read once per snapshot; the selection numbers
+    once per view rebuild (`vd_rev`), mode and selection. The compare view's
+    "before" half is keyed on the snapshot the preview started from (an
+    import into a preview makes a new one), not on the revision. A component
+    mode switch only adds or drops the vertex dots
+    (`ViewData::set_vertex_dots`). In the core, `Scene` keeps fingerprints
+    per current document the same way, and the validation gate's problem
+    count next to the evaluation it describes; debug builds check both
+    against a fresh computation on every reuse.
 26. (Superseded in round 3: copy/paste and Tab flip are wired.) **Copy/paste rules** (Ctrl+C/V) and **Connect Tab flip** used to toast "not
     available yet" (no ops).
 
