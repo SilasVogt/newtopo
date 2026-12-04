@@ -117,3 +117,137 @@ fn perf_occt_models() {
         );
     }
 }
+
+/// The paths every edit and every frame go through (performance wave 1):
+/// cold evaluation, one Connect, ten Connect count changes (the wheel), the
+/// Statistics panel's per-frame reads and the view's bend arrows. The model
+/// is `NT_PERF_STEP` (a STEP file) if set, else the `flange` reference model.
+/// Run with `--release -- --ignored --nocapture perf_frame_and_edit_paths`.
+#[test]
+#[ignore = "timing; run with --release -- --ignored --nocapture"]
+fn perf_frame_and_edit_paths() {
+    use newtopo_core::eval::lines::Bend;
+    use newtopo_kernel::occt::{CadFormat, HealSettings, OcctKernel};
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let path = match std::env::var_os("NT_PERF_STEP") {
+        Some(p) => std::path::PathBuf::from(p),
+        None => {
+            let p = dir.path().join("flange.step");
+            newtopo_testmodels::write_model(newtopo_testmodels::model("flange").unwrap(), &p)
+                .unwrap();
+            p
+        }
+    };
+    let k = Arc::new(OcctKernel::new());
+    let file = k.import_file(&path, CadFormat::Step, 0.001).unwrap();
+    let mut s = newtopo_core::Scene::new(k.clone());
+    let mut bodies = Vec::new();
+    for bb in file.bodies {
+        let heal = k.heal(bb.body, HealSettings::default()).unwrap_or_default();
+        bodies.push(s.add_kernel_body(bb.body, bb.attrs, heal, None).unwrap());
+    }
+    // The body with the most faces.
+    let b = *bodies
+        .iter()
+        .max_by_key(|b| s.ctx(**b).unwrap().topo.faces.len())
+        .unwrap();
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+    let t = Instant::now();
+    let _ = s.output();
+    let cold = t.elapsed();
+    let patches = s.patches(b);
+    // A face that takes both counts if there is one, else any curved face.
+    let face = patches
+        .iter()
+        .find(|p| p.bend == Bend::Two)
+        .or_else(|| patches.iter().find(|p| p.bend != Bend::Flat))
+        .unwrap()
+        .face;
+    let connect = |a: u32, bb: u32| Op::Connect {
+        patches: PatchSel {
+            body: Some(b),
+            faces: vec![face.0],
+            ..Default::default()
+        },
+        a,
+        b: bb,
+        start_on_seam: false,
+    };
+    let t = Instant::now();
+    s.apply(connect(8, 2)).unwrap();
+    let _ = s.output();
+    let one = t.elapsed();
+    let mut wheel = Vec::new();
+    for a in 3..13u32 {
+        let t = Instant::now();
+        let _ = s.apply(connect(a, 2));
+        let _ = s.output();
+        wheel.push(ms(t.elapsed()));
+    }
+    // One frame of the Statistics and History panels (all warm).
+    let reps = 20;
+    let t = Instant::now();
+    for _ in 0..reps {
+        std::hint::black_box(s.stats());
+        std::hint::black_box(s.dormant_edits());
+        std::hint::black_box(s.dormant_reasons());
+    }
+    let frame = t.elapsed() / reps;
+    let t = Instant::now();
+    for _ in 0..reps {
+        std::hint::black_box(s.output());
+    }
+    let output = t.elapsed() / reps;
+    let t = Instant::now();
+    let issues = s.validate(b).len();
+    let validate = t.elapsed();
+    // The view's Connect arrows: bend info of every patch of every body.
+    let t = Instant::now();
+    let mut arrows = 0;
+    for &body in &bodies {
+        for p in s.patches(body) {
+            arrows += usize::from(s.bend_info(&p.id).is_some());
+        }
+    }
+    let bend = t.elapsed();
+    let st = s.stats();
+    println!(
+        "perf {}: {} bodies, {} faces in the largest, {} patches; output {} faces, {} verts",
+        path.file_name().unwrap().to_string_lossy(),
+        bodies.len(),
+        s.ctx(b).unwrap().topo.faces.len(),
+        patches.len(),
+        st.faces,
+        st.verts,
+    );
+    println!(
+        "  cold evaluation (output of every body): {:.1} ms",
+        ms(cold)
+    );
+    println!(
+        "  Connect A=8 B=2 applied + output:       {:.1} ms",
+        ms(one)
+    );
+    println!(
+        "  Connect x10 (A=3..12): total {:.1} ms, each {:?}",
+        wheel.iter().sum::<f64>(),
+        wheel
+            .iter()
+            .map(|x| (x * 10.0).round() / 10.0)
+            .collect::<Vec<_>>()
+    );
+    println!(
+        "  stats + dormant_edits + dormant_reasons (one panel frame): {:.3} ms",
+        ms(frame)
+    );
+    println!("  output() warm: {:.3} ms", ms(output));
+    println!(
+        "  validate(largest) warm: {:.1} ms ({issues} issues)",
+        ms(validate)
+    );
+    println!(
+        "  bend_info for every patch: {:.1} ms ({arrows} arrows)",
+        ms(bend)
+    );
+}

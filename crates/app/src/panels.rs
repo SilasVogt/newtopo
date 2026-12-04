@@ -3,6 +3,7 @@
 
 use crate::app::AppState;
 use crate::commands::Cmd;
+use crate::docstate::DocOf;
 use crate::docstate::guard;
 use crate::icons::{self, Icon};
 use crate::kit;
@@ -59,6 +60,29 @@ pub struct OutlinerState {
 pub enum RenameTarget {
     Layer(LayerId),
     Body(BodyId),
+}
+
+/// What [`AppState::cached_topo_stats`] counts.
+#[derive(Clone, Copy)]
+enum StatsOf {
+    Total,
+    Objects,
+    Faces,
+}
+
+/// What statistics counted from the view data depend on: the view data
+/// (its render revision changes with every rebuild) and the selection.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TopoStatsKey {
+    vd_rev: u64,
+    of: TopoStatsOf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum TopoStatsOf {
+    Total,
+    Objects(BTreeSet<BodyId>),
+    Faces(BTreeSet<(BodyId, FaceId)>),
 }
 
 impl AppState {
@@ -696,7 +720,7 @@ impl AppState {
 
     // ------------------------------------------------------------ statistics
 
-    fn topo_stats(&self, filter: impl Fn(BodyId, Option<FaceId>) -> bool) -> MeshStats {
+    pub(crate) fn topo_stats(&self, filter: impl Fn(BodyId, Option<FaceId>) -> bool) -> MeshStats {
         let mut s = MeshStats::default();
         for (b, bt) in &self.vd.topo {
             let mut verts = BTreeSet::new();
@@ -724,6 +748,12 @@ impl AppState {
     }
 
     fn total_stats(&mut self) -> MeshStats {
+        if let Some(scene) = self.doc.scene.as_ref()
+            && let Some(s) = self.compute.reads.stats
+            && DocOf::is_current(&self.compute.reads.stats_of, scene)
+        {
+            return s;
+        }
         if self.doc.has_scene() && !self.may_evaluate() {
             // Reading would evaluate on this thread and wait for the
             // running computation (SPEC §5.12): show the last numbers.
@@ -734,17 +764,51 @@ impl AppState {
             && let Ok(s) = guard(|| scene.stats())
         {
             self.compute.reads.stats = Some(s);
+            self.compute.reads.stats_of = Some(DocOf::current(scene));
             return s;
         }
-        self.topo_stats(|_, _| true)
+        self.cached_topo_stats(StatsOf::Total)
     }
 
-    fn selection_stats(&self) -> MeshStats {
-        match self.mode {
-            Mode::Object => self.topo_stats(|b, _| self.sel.objects.contains(&b)),
-            Mode::Face => {
+    /// [`AppState::topo_stats`] for the whole view or the selection, read
+    /// again only when the view data, the mode or the selection changed.
+    fn cached_topo_stats(&mut self, of: StatsOf) -> MeshStats {
+        let key = TopoStatsKey {
+            vd_rev: self.vd_rev,
+            of: match of {
+                StatsOf::Total => TopoStatsOf::Total,
+                StatsOf::Objects => TopoStatsOf::Objects(self.sel.objects.clone()),
+                StatsOf::Faces => TopoStatsOf::Faces(self.sel.faces.clone()),
+            },
+        };
+        let slot = match of {
+            StatsOf::Total => &self.ui.topo_stats_total,
+            _ => &self.ui.topo_stats_sel,
+        };
+        if let Some((k, s)) = slot
+            && *k == key
+        {
+            return *s;
+        }
+        let s = match of {
+            StatsOf::Total => self.topo_stats(|_, _| true),
+            StatsOf::Objects => self.topo_stats(|b, _| self.sel.objects.contains(&b)),
+            StatsOf::Faces => {
                 self.topo_stats(|b, f| f.is_some_and(|f| self.sel.faces.contains(&(b, f))))
             }
+        };
+        let slot = match of {
+            StatsOf::Total => &mut self.ui.topo_stats_total,
+            _ => &mut self.ui.topo_stats_sel,
+        };
+        *slot = Some((key, s));
+        s
+    }
+
+    fn selection_stats(&mut self) -> MeshStats {
+        match self.mode {
+            Mode::Object => self.cached_topo_stats(StatsOf::Objects),
+            Mode::Face => self.cached_topo_stats(StatsOf::Faces),
             Mode::Edge => MeshStats {
                 edges: self.sel.edges.len(),
                 ..Default::default()
@@ -764,13 +828,21 @@ impl AppState {
         }
         let total = self.total_stats();
         let sel = self.selection_stats();
-        let dormant = if self.may_evaluate() {
+        let current = self
+            .doc
+            .scene
+            .as_ref()
+            .is_some_and(|s| DocOf::is_current(&self.compute.reads.dormant_of, s));
+        let dormant = if current {
+            self.compute.reads.dormant
+        } else if self.may_evaluate() {
             let n = self
                 .doc
                 .scene
                 .as_mut()
-                .and_then(|s| guard(|| s.dormant_edits().len()).ok())
-                .unwrap_or(0);
+                .and_then(|s| guard(|| (s.dormant_edits().len(), s.doc_arc())).ok());
+            self.compute.reads.dormant_of = n.as_ref().map(|(_, d)| DocOf(d.clone()));
+            let n = n.map_or(0, |(n, _)| n);
             self.compute.reads.dormant = n;
             n
         } else {
@@ -890,7 +962,12 @@ impl AppState {
 
     pub fn history_ui(&mut self, ui: &mut Ui) {
         let pal = self.pal;
-        let may_evaluate = self.may_evaluate();
+        let current = self
+            .doc
+            .scene
+            .as_ref()
+            .is_some_and(|s| DocOf::is_current(&self.compute.reads.reasons_of, s));
+        let may_evaluate = !current && self.may_evaluate();
         let last_reasons = self.compute.reads.dormant_reasons.clone();
         let Some(scene) = self.doc.scene.as_mut() else {
             ui.add_space(8.0);
@@ -907,7 +984,16 @@ impl AppState {
         // Not evaluated here while that would wait for a computation
         // (SPEC §5.12): the last reasons are shown.
         let reasons_list = if may_evaluate {
-            guard(|| scene.dormant_reasons()).unwrap_or_default()
+            match guard(|| (scene.dormant_reasons(), scene.doc_arc())) {
+                Ok((r, d)) => {
+                    self.compute.reads.reasons_of = Some(DocOf(d));
+                    r
+                }
+                Err(_) => {
+                    self.compute.reads.reasons_of = None;
+                    vec![]
+                }
+            }
         } else {
             last_reasons
         };

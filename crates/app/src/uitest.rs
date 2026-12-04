@@ -3984,3 +3984,314 @@ fn confirmed_ops_do_their_tools_follow_up() {
         "only a weld ends the pick"
     );
 }
+
+/// A mock scene with one box, gridded on two faces.
+fn cache_test_scene() -> (newtopo_core::scene::Scene, BodyId) {
+    use newtopo_kernel::mock::{MockBody, MockKernel};
+    let mut scene = newtopo_core::scene::Scene::new(std::sync::Arc::new(MockKernel::new()));
+    let body = scene
+        .add_body(
+            &MockBody::make_box(glam::DVec3::new(4.0, 3.0, 2.0)).to_brep_bytes(),
+            newtopo_kernel::BodyAttributes {
+                name: "box".into(),
+                transform: glam::DMat4::IDENTITY,
+                ..Default::default()
+            },
+            Default::default(),
+        )
+        .unwrap();
+    for f in [0, 1] {
+        scene.apply(cache_grid(body, f, 3)).unwrap();
+    }
+    (scene, body)
+}
+
+fn cache_grid(body: BodyId, face: u32, n: u32) -> newtopo_core::Op {
+    newtopo_core::Op::Grid {
+        patches: newtopo_core::ops::PatchSel {
+            body: Some(body),
+            faces: vec![face],
+            ..Default::default()
+        },
+        u: n,
+        v: n,
+        start_on_seam: false,
+        spacing: newtopo_core::doc::Spacing::ArcLength,
+    }
+}
+
+/// Draw the History panel once (it shares its dock node with Statistics,
+/// which the default layout shows).
+fn draw_history(h: &mut Harness) {
+    let ctx = egui::Context::default();
+    let st = &mut h.app.st;
+    let mut out = ctx.run_ui(RawInput::default(), |ui| st.history_ui(ui));
+    out.textures_delta.clear();
+}
+
+/// What the Statistics and History panels show equals what reading the
+/// scene now gives, and the selection numbers equal a count now.
+fn check_panel_reads(h: &mut Harness, what: &str) {
+    h.frames(1);
+    draw_history(h);
+    let st = &mut h.app.st;
+    let scene = st.doc.scene.as_mut().unwrap();
+    let (stats, dormant, reasons) = (
+        scene.stats(),
+        scene.dormant_edits().len(),
+        scene.dormant_reasons(),
+    );
+    let reads = &st.compute.reads;
+    assert_eq!(reads.stats, Some(stats), "{what}: statistics");
+    assert!(
+        crate::docstate::DocOf::is_current(&reads.stats_of, scene),
+        "{what}: read from this document"
+    );
+    assert_eq!(reads.dormant, dormant, "{what}: dormant edits");
+    assert_eq!(reads.dormant_reasons, reasons, "{what}: dormant reasons");
+    let sel = st.topo_stats(|b, f| f.is_some_and(|f| st.sel.faces.contains(&(b, f))));
+    let shown = st.ui.topo_stats_sel.as_ref().map(|(_, s)| *s);
+    assert_eq!(shown, Some(sel), "{what}: selection statistics");
+}
+
+/// The panels read the scene once per document (and the selection
+/// numbers once per view and selection), and what they show follows every
+/// change: ops, undo, redo, a preview applied or discarded, an import, a
+/// mesh edit, a new scene, a selection change. Some of the changes go to
+/// the scene directly, without the app's revision counter.
+#[test]
+fn panel_reads_follow_every_change() {
+    use newtopo_core::Op;
+    use newtopo_core::keys::EdgeKey;
+    let mut h = Harness::new(false);
+    let (scene, b) = cache_test_scene();
+    h.app.st.doc.set_scene(scene, None);
+    h.app.st.mode = Mode::Face;
+    h.app.st.sel.faces.insert((b, FaceId(0)));
+    check_panel_reads(&mut h, "new scene");
+    h.app.st.sel.faces.insert((b, FaceId(1)));
+    check_panel_reads(&mut h, "selection grows");
+    h.app.st.apply(cache_grid(b, 2, 4));
+    check_panel_reads(&mut h, "op");
+    // An edit that a lower count makes dormant.
+    let scene = h.app.st.doc.scene.as_mut().unwrap();
+    let edge = scene
+        .output_of(b)
+        .unwrap()
+        .edges
+        .iter()
+        .filter_map(|e| e.key.clone())
+        .filter(|k| matches!(k, EdgeKey::Line { .. }))
+        .max()
+        .unwrap();
+    h.app.st.apply(Op::RemoveEdge {
+        body: Some(b),
+        edge,
+    });
+    h.app.st.apply(cache_grid(b, 2, 1));
+    h.app.st.apply(cache_grid(b, 0, 1));
+    h.app.st.apply(cache_grid(b, 1, 1));
+    check_panel_reads(&mut h, "dormant edit");
+    assert!(h.app.st.compute.reads.dormant > 0, "the edit is dormant");
+    h.app.st.undo();
+    check_panel_reads(&mut h, "undo");
+    h.app.st.redo();
+    check_panel_reads(&mut h, "redo");
+    h.app.st.doc.begin_preview();
+    h.app.st.apply(cache_grid(b, 3, 5));
+    check_panel_reads(&mut h, "preview step");
+    h.app.st.apply_preview();
+    check_panel_reads(&mut h, "preview applied");
+    h.app.st.doc.begin_preview();
+    h.app.st.apply(cache_grid(b, 4, 5));
+    check_panel_reads(&mut h, "second preview");
+    h.app.st.discard_preview();
+    check_panel_reads(&mut h, "preview discarded");
+    // Straight into the scene, no revision bump: an import and a mesh edit.
+    let scene = h.app.st.doc.scene.as_mut().unwrap();
+    let brep =
+        newtopo_kernel::mock::MockBody::make_box(glam::DVec3::new(1.0, 1.0, 1.0)).to_brep_bytes();
+    scene
+        .add_body(&brep, Default::default(), Default::default())
+        .unwrap();
+    check_panel_reads(&mut h, "import");
+    let scene = h.app.st.doc.scene.as_mut().unwrap();
+    let mut m = (*scene.editable_mesh(b).unwrap()).clone();
+    let free = m.pinned.iter().position(|p| !p).unwrap();
+    m.positions[free] += glam::DVec3::splat(0.01);
+    assert!(scene.set_meshes(vec![(b, Some(m))]).unwrap());
+    check_panel_reads(&mut h, "mesh edit");
+    h.app.st.sel.faces.clear();
+    check_panel_reads(&mut h, "selection cleared");
+    let (other, b2) = cache_test_scene();
+    h.app.st.doc.set_scene(other, None);
+    h.app.st.sel.faces.insert((b2, FaceId(2)));
+    check_panel_reads(&mut h, "scene replaced");
+}
+
+/// The compare view's "before" half is built once per preview: a preview
+/// step leaves it, an import into the preview's starting document or a
+/// display change rebuilds it, and it always equals a fresh build.
+#[test]
+fn the_compare_before_view_is_built_once_per_preview() {
+    let mut h = Harness::new(false);
+    let (scene, b) = cache_test_scene();
+    h.app.st.doc.set_scene(scene, None);
+    h.frames(1);
+    h.app.st.doc.begin_preview();
+    h.app.st.apply(cache_grid(b, 2, 3));
+    let rev = |h: &mut Harness| {
+        h.app.st.ensure_before_view();
+        let st = &mut h.app.st;
+        let params = st.display_params();
+        let fresh = st
+            .doc
+            .scene
+            .as_mut()
+            .unwrap()
+            .with_preview_base(|s| crate::viewdata::from_scene(s, &params))
+            .unwrap();
+        let (_, vd, r) = st.before_vd.as_ref().expect("built");
+        assert_eq!(
+            *vd.base, *fresh.base,
+            "the before half is the document before the preview"
+        );
+        *r
+    };
+    let r1 = rev(&mut h);
+    h.app.st.apply(cache_grid(b, 2, 4));
+    h.app.st.apply(cache_grid(b, 3, 2));
+    assert_eq!(rev(&mut h), r1, "preview steps don't rebuild it");
+    let brep =
+        newtopo_kernel::mock::MockBody::make_box(glam::DVec3::new(1.0, 1.0, 1.0)).to_brep_bytes();
+    let scene = h.app.st.doc.scene.as_mut().unwrap();
+    scene
+        .add_body(&brep, Default::default(), Default::default())
+        .unwrap();
+    h.app.st.doc.bump();
+    let r2 = rev(&mut h);
+    assert_ne!(r2, r1, "an import changes the document before the preview");
+    h.app.st.view.wireframe = !h.app.st.view.wireframe;
+    assert_ne!(rev(&mut h), r2, "a display change rebuilds it");
+    h.app.st.discard_preview();
+    h.app.st.ensure_before_view();
+    assert!(h.app.st.before_vd.is_none());
+}
+
+/// Switching the component mode only adds or drops the vertex dots, and
+/// the view is then what a full rebuild gives.
+#[test]
+fn a_component_mode_switch_matches_a_full_rebuild() {
+    let mut h = Harness::new(false);
+    let (scene, _) = cache_test_scene();
+    h.app.st.doc.set_scene(scene, None);
+    for mode in [
+        Mode::Vertex,
+        Mode::Edge,
+        Mode::Vertex,
+        Mode::Face,
+        Mode::Object,
+    ] {
+        h.app.st.mode = mode;
+        h.frames(1);
+        let st = &mut h.app.st;
+        let params = st.display_params();
+        let fresh = crate::viewdata::from_scene(st.doc.scene.as_mut().unwrap(), &params);
+        assert_eq!(*st.vd.base, *fresh.base, "{mode:?}");
+        assert_eq!(!st.vd.base.points.is_empty(), params.show_verts, "{mode:?}");
+    }
+}
+
+/// Timing of the app-side paths every edit and every frame go through
+/// (performance wave 1): a frame with nothing changed (Statistics and
+/// History panels in the default layout), the view rebuild after an op,
+/// and `from_scene` on its own. The model is `NT_PERF_STEP`
+/// (a reference model from `newtopo-testmodels`, or any STEP file). Run with
+/// `cargo test -p newtopo --release -- --ignored --nocapture perf_frame_paths`.
+#[cfg(feature = "occt")]
+#[test]
+#[ignore = "timing; run with --release -- --ignored --nocapture"]
+fn perf_frame_paths() {
+    use newtopo_core::Op;
+    use newtopo_core::ops::PatchSel;
+    use newtopo_kernel::occt::{CadFormat, HealSettings, OcctKernel};
+    use std::time::Instant;
+    let Some(path) = std::env::var_os("NT_PERF_STEP").map(std::path::PathBuf::from) else {
+        println!("perf_frame_paths: set NT_PERF_STEP to a STEP file");
+        return;
+    };
+    let k = std::sync::Arc::new(OcctKernel::new());
+    let file = k.import_file(&path, CadFormat::Step, 0.001).unwrap();
+    let mut scene = newtopo_core::scene::Scene::new(k.clone());
+    let mut bodies = Vec::new();
+    for bb in file.bodies {
+        let heal = k.heal(bb.body, HealSettings::default()).unwrap_or_default();
+        bodies.push(
+            scene
+                .add_kernel_body(bb.body, bb.attrs, heal, None)
+                .unwrap(),
+        );
+    }
+    let b = *bodies
+        .iter()
+        .max_by_key(|b| scene.ctx(**b).unwrap().topo.faces.len())
+        .unwrap();
+    let _ = scene.output();
+    let face = scene
+        .patches(b)
+        .iter()
+        .find(|p| p.bend != newtopo_core::eval::lines::Bend::Flat)
+        .unwrap()
+        .face;
+    let mut h = Harness::new(false);
+    h.app.st.doc.set_scene(scene, None);
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+    let t = Instant::now();
+    h.frames(1);
+    let first = t.elapsed();
+    h.frames(3);
+    let reps = 20;
+    let t = Instant::now();
+    h.frames(reps);
+    let idle = t.elapsed() / reps as u32;
+    let mut edit = Vec::new();
+    let mut rebuild = Vec::new();
+    for a in [8u32, 9, 10, 11, 12] {
+        let t = Instant::now();
+        h.app.st.apply(Op::Connect {
+            patches: PatchSel {
+                body: Some(b),
+                faces: vec![face.0],
+                ..Default::default()
+            },
+            a,
+            b: 2,
+            start_on_seam: false,
+        });
+        let applied = t.elapsed();
+        h.frames(1);
+        edit.push(ms(t.elapsed()));
+        rebuild.push(ms(t.elapsed() - applied));
+    }
+    let params = h.app.st.display_params();
+    let scene = h.app.st.doc.scene.as_mut().unwrap();
+    let t = Instant::now();
+    for _ in 0..5 {
+        std::hint::black_box(crate::viewdata::from_scene(scene, &params));
+    }
+    let from_scene = t.elapsed() / 5;
+    let r = |v: &[f64]| {
+        v.iter()
+            .map(|x| (x * 10.0).round() / 10.0)
+            .collect::<Vec<_>>()
+    };
+    println!(
+        "perf {}: first frame {:.1} ms, idle frame {:.2} ms, Connect apply + next frame {:?} ms (of which the frame {:?}), from_scene {:.1} ms",
+        path.file_name().unwrap().to_string_lossy(),
+        ms(first),
+        ms(idle),
+        r(&edit),
+        r(&rebuild),
+        ms(from_scene)
+    );
+}

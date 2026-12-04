@@ -193,6 +193,10 @@ pub struct UiState {
     pub warned_engine: bool,
     /// The problem-report dialog (SPEC §5.11).
     pub report: Option<crate::report::ui::ReportDialog>,
+    /// Statistics counted from the view data (see
+    /// `AppState::cached_topo_stats`): the whole view, and the selection.
+    pub topo_stats_total: Option<(crate::panels::TopoStatsKey, newtopo_core::MeshStats)>,
+    pub topo_stats_sel: Option<(crate::panels::TopoStatsKey, newtopo_core::MeshStats)>,
 }
 
 pub struct AppState {
@@ -220,8 +224,9 @@ pub struct AppState {
     vd_key: Option<(u64, DisplayParams, bool)>,
     pub vd_rev: u64,
     /// The view of the document before the open preview, for the compare
-    /// split: (document revision it was built at, data, render revision).
-    pub before_vd: Option<((u64, DisplayParams), ViewData, u64)>,
+    /// split: (the document it shows and the display settings it was built
+    /// with, data, render revision).
+    pub before_vd: Option<((crate::docstate::DocOf, DisplayParams), ViewData, u64)>,
     pub overlay: Arc<RenderScene>,
     pub overlay_sig: u64,
     pub overlay_rev: u64,
@@ -890,13 +895,22 @@ impl AppState {
             return;
         }
         let params = self.display_params();
-        let key = (self.doc.revision, params.clone());
-        if self.before_vd.as_ref().is_some_and(|(k, _, _)| *k == key) {
-            return;
-        }
         let Some(scene) = self.doc.scene.as_mut() else {
             return;
         };
+        // Keyed on the document the preview started from, which the
+        // preview's own steps don't change (an import into it makes a new
+        // snapshot), not on the revision every preview step moves.
+        let Some(base) = crate::docstate::guard(|| scene.preview_base_arc())
+            .ok()
+            .flatten()
+        else {
+            return;
+        };
+        let key = (crate::docstate::DocOf(base), params.clone());
+        if self.before_vd.as_ref().is_some_and(|(k, _, _)| *k == key) {
+            return;
+        }
         let mesh = params.mesh;
         let vd = crate::docstate::guard(|| {
             scene.with_preview_base(|s| {
@@ -932,6 +946,19 @@ impl AppState {
         if !self.compute.kernel_free() {
             return;
         }
+        // Only the vertex dots differ (a component mode switch): the dots are
+        // the view's vertices, so they are added or dropped in place.
+        if let Some((rev, old, demo)) = &self.vd_key
+            && (*rev, *demo) == (key.0, key.2)
+            && (DisplayParams {
+                show_verts: params.show_verts,
+                ..old.clone()
+            }) == params
+        {
+            self.vd.set_vertex_dots(params.show_verts, &params.colors);
+            self.view_data_replaced(key);
+            return;
+        }
         if params.mesh {
             self.ensure_meshes();
         }
@@ -952,6 +979,10 @@ impl AppState {
             self.ui.warned_engine = true;
             self.toast(ToastKind::Warn, e);
         }
+        self.view_data_replaced(key);
+    }
+
+    fn view_data_replaced(&mut self, key: (u64, DisplayParams, bool)) {
         self.vd_key = Some(key);
         self.vd_rev = newtopo_render::egui_viewport::next_revision();
         // Hover and weld-drag hold indices into the old tables.
@@ -1071,7 +1102,7 @@ impl AppState {
                 };
                 if r.is_ok() {
                     // Evaluate here, so drawing the result computes nothing.
-                    s.output();
+                    s.prepare_output();
                 }
                 r
             },
@@ -1254,7 +1285,7 @@ impl AppState {
             S::PREVIEW_DISCARD,
             |s: &mut newtopo_core::Scene| {
                 s.cancel_preview();
-                s.output();
+                s.prepare_output();
             },
             |st, out| {
                 if let Ok((scene, ())) = out {
@@ -1336,7 +1367,7 @@ impl AppState {
             move |s: &mut newtopo_core::Scene| {
                 let moved = if undo { s.undo() } else { s.redo() };
                 if moved {
-                    s.output();
+                    s.prepare_output();
                 }
                 moved
             },

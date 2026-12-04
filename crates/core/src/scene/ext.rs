@@ -1,9 +1,9 @@
 //! Scene API used by the app: bend arrows, iso preview, selection wrappers,
 //! body replacement, camera, link/symmetry partners, copy rules.
 
-use super::{BodyCache, Scene};
+use super::{BodyCache, PatchInfo, Scene};
 use crate::doc::{Camera, Document, Edit, IsoDir, PatchId, Rule};
-use crate::eval::lines::{Bend, bend_class};
+use crate::eval::lines::{Bend, Patch, bend_class};
 use crate::eval::{self, BodyCtx};
 use crate::keys::{EdgeKey, RuleId, VertexKey};
 use crate::link::{self, Clipboard, FaceMap, LinkSets};
@@ -12,7 +12,7 @@ use crate::select::Adjacency;
 use anyhow::Context;
 use glam::{DAffine3, DVec2, DVec3};
 use newtopo_kernel::{BodyAttributes, BodyId, FaceId, HealReport};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// One bend direction of a patch, for drawing an arrow (body coordinates).
@@ -65,70 +65,43 @@ impl Scene {
                 |r| matches!(&r.rule, Rule::Connect { flipped, .. } if flipped.contains(patch)),
             );
         let c = self.ctx(patch.body)?;
-        let fg = c.face(patch.face);
-        let bend = bend_class(c, fg);
-        let mid = if let Some(cen) = fg.ring {
-            cen + (rec.sample - cen) * 0.9
-        } else {
-            let m = (rec.lo + rec.hi) * 0.5;
-            // Prefer a point inside the patch: nudge towards the sample.
-            let inside = c
-                .kernel
-                .face_classify_uv(c.kbody, fg.id, &[fg.wrap(m)])
-                .ok()
-                .is_some_and(|v| v[0] != newtopo_kernel::UvClass::Out);
-            if inside {
-                m
-            } else {
-                m + (rec.sample - m) * 0.5
-            }
-        };
-        let e = c.face_eval(fg.id, &[fg.wrap(mid)]).into_iter().next()?;
-        let (du, dv) = (e.du.normalize_or_zero(), e.dv.normalize_or_zero());
-        let u_family = BendArrow {
-            point: e.p,
-            spread_dir: du,
-            line_dir: dv,
-        };
-        let v_family = BendArrow {
-            point: e.p,
-            spread_dir: dv,
-            line_dir: du,
-        };
-        let (a, b) = match bend {
-            Bend::Flat => (None, None),
-            Bend::Radial => {
-                let centre = c
-                    .face_eval(fg.id, &[fg.ring.unwrap_or(mid)])
-                    .into_iter()
-                    .next()?
-                    .p;
-                let radial = (e.p - centre).normalize_or_zero();
-                (
-                    Some(BendArrow {
-                        point: e.p,
-                        spread_dir: e.n.cross(radial).normalize_or_zero(),
-                        line_dir: radial,
-                    }),
-                    None,
-                )
-            }
-            Bend::OneU => (Some(if flipped { v_family } else { u_family }), None),
-            Bend::OneV => (Some(if flipped { u_family } else { v_family }), None),
-            Bend::Two => {
-                if flipped {
-                    (Some(v_family), Some(u_family))
-                } else {
-                    (Some(u_family), Some(v_family))
+        let bend = bend_class(c, c.face(patch.face));
+        bend_info_of(c, &rec, bend, flipped)
+    }
+
+    /// [`Scene::bend_info`] of the patches of `body` that can have arrows,
+    /// as [`Scene::patches`] lists them (one entry per element of
+    /// `patches`, matched by id; `bend` is taken from it). One evaluation
+    /// lookup and one pass over the rules for all of them, and no kernel
+    /// call for flat patches: they have no arrows, so their entry is
+    /// `None` (as it is for a patch the body doesn't have).
+    pub fn bend_infos(&mut self, body: BodyId, patches: &[PatchInfo]) -> Vec<Option<BendInfo>> {
+        if self.eval(body).is_none() {
+            return vec![None; patches.len()];
+        }
+        let ev = &self.evals[&body].ev;
+        let c = &self.bodies[&body].ctx;
+        let recs: HashMap<PatchId, &Patch> = ev.patches.iter().map(|p| (p.id, p)).collect();
+        let flipped: HashSet<PatchId> = self
+            .doc
+            .rules
+            .iter()
+            .flat_map(|r| match &r.rule {
+                Rule::Connect { flipped, .. } => flipped.as_slice(),
+                _ => &[],
+            })
+            .copied()
+            .collect();
+        patches
+            .iter()
+            .map(|info| {
+                if info.bend == Bend::Flat || info.id.body != body {
+                    return None;
                 }
-            }
-        };
-        Some(BendInfo {
-            bend,
-            flipped,
-            a,
-            b,
-        })
+                let rec = recs.get(&info.id)?;
+                bend_info_of(c, rec, info.bend, flipped.contains(&info.id))
+            })
+            .collect()
     }
 
     /// Polylines (body coordinates) the Iso op would create, through mode
@@ -163,6 +136,74 @@ impl Scene {
         let c = self.bodies.get(&body)?.clone();
         Some(move || iso_preview_on(&c.ctx, body, face, dir, value, seed, through))
     }
+}
+
+/// Arrows of one patch record (body coordinates). Asks the kernel for the
+/// surface at a point inside the patch.
+fn bend_info_of(c: &BodyCtx, rec: &Patch, bend: Bend, flipped: bool) -> Option<BendInfo> {
+    let fg = c.face(rec.id.face);
+    let mid = if let Some(cen) = fg.ring {
+        cen + (rec.sample - cen) * 0.9
+    } else {
+        let m = (rec.lo + rec.hi) * 0.5;
+        // Prefer a point inside the patch: nudge towards the sample.
+        let inside = c
+            .kernel
+            .face_classify_uv(c.kbody, fg.id, &[fg.wrap(m)])
+            .ok()
+            .is_some_and(|v| v[0] != newtopo_kernel::UvClass::Out);
+        if inside {
+            m
+        } else {
+            m + (rec.sample - m) * 0.5
+        }
+    };
+    let e = c.face_eval(fg.id, &[fg.wrap(mid)]).into_iter().next()?;
+    let (du, dv) = (e.du.normalize_or_zero(), e.dv.normalize_or_zero());
+    let u_family = BendArrow {
+        point: e.p,
+        spread_dir: du,
+        line_dir: dv,
+    };
+    let v_family = BendArrow {
+        point: e.p,
+        spread_dir: dv,
+        line_dir: du,
+    };
+    let (a, b) = match bend {
+        Bend::Flat => (None, None),
+        Bend::Radial => {
+            let centre = c
+                .face_eval(fg.id, &[fg.ring.unwrap_or(mid)])
+                .into_iter()
+                .next()?
+                .p;
+            let radial = (e.p - centre).normalize_or_zero();
+            (
+                Some(BendArrow {
+                    point: e.p,
+                    spread_dir: e.n.cross(radial).normalize_or_zero(),
+                    line_dir: radial,
+                }),
+                None,
+            )
+        }
+        Bend::OneU => (Some(if flipped { v_family } else { u_family }), None),
+        Bend::OneV => (Some(if flipped { u_family } else { v_family }), None),
+        Bend::Two => {
+            if flipped {
+                (Some(v_family), Some(u_family))
+            } else {
+                (Some(u_family), Some(v_family))
+            }
+        }
+    };
+    Some(BendInfo {
+        bend,
+        flipped,
+        a,
+        b,
+    })
 }
 
 fn iso_preview_on(
@@ -511,6 +552,7 @@ impl Scene {
                 edge_polylines,
             }),
         );
+        self.clear_fingerprints();
         self.commit(doc);
         report.new_body = Some(id);
         Ok(report)

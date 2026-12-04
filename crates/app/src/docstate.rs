@@ -56,6 +56,30 @@ impl ApplyError {
     }
 }
 
+/// A document snapshot, compared by identity, for caches of what was read
+/// from it. A snapshot never changes (a change makes a new one), and
+/// holding it keeps a later snapshot from taking its address.
+#[derive(Clone, Debug)]
+pub struct DocOf(pub std::sync::Arc<newtopo_core::doc::Document>);
+
+impl DocOf {
+    pub fn current(scene: &Scene) -> Self {
+        DocOf(scene.doc_arc())
+    }
+
+    /// `of` is `Some` and holds this scene's current document.
+    pub fn is_current(of: &Option<DocOf>, scene: &Scene) -> bool {
+        of.as_ref()
+            .is_some_and(|d| std::sync::Arc::ptr_eq(&d.0, &scene.doc_arc()))
+    }
+}
+
+impl PartialEq for DocOf {
+    fn eq(&self, o: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
 #[derive(Default)]
 pub struct DocState {
     pub scene: Option<Scene>,

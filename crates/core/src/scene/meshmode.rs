@@ -209,7 +209,7 @@ impl Scene {
     /// lines, edits or phase overrides of a body with mesh edits.
     pub(crate) fn check_mesh_locks(&self, new: &Document) -> Result<(), Refusal> {
         for &b in self.doc.meshes.keys() {
-            if self.cad_fingerprint(&self.doc, b) != self.cad_fingerprint(new, b) {
+            if self.current_cad_fingerprint(b) != self.cad_fingerprint(new, b) {
                 return Err(self.mesh_lock_refusal(b));
             }
         }
@@ -225,9 +225,25 @@ impl Scene {
         ))
     }
 
+    /// [`Scene::cad_fingerprint`] of the current document, computed once
+    /// per document and body.
+    pub(super) fn current_cad_fingerprint(&self, body: BodyId) -> u64 {
+        if !self.bodies.contains_key(&body) {
+            return 0;
+        }
+        let mut c = self.fps_for_doc();
+        if let Some(&f) = c.cad.get(&body) {
+            debug_assert_eq!(f, self.cad_fingerprint(&self.doc, body));
+            return f;
+        }
+        let f = self.cad_fingerprint(&self.doc, body);
+        c.cad.insert(body, f);
+        f
+    }
+
     /// Hash of the document parts that make up one body's CAD stage
     /// (rules on its faces, split lines, edits, phase overrides).
-    fn cad_fingerprint(&self, d: &Document, body: BodyId) -> u64 {
+    pub(super) fn cad_fingerprint(&self, d: &Document, body: BodyId) -> u64 {
         let Some(c) = self.bodies.get(&body) else {
             return 0;
         };
@@ -259,14 +275,19 @@ impl Scene {
 
     /// The edited mesh as output (cached per mesh).
     pub(crate) fn mesh_output(&mut self, body: BodyId) -> Option<OutputMesh> {
+        self.mesh_output_shared(body).map(|o| (*o).clone())
+    }
+
+    /// [`Scene::mesh_output`] without the copy.
+    pub(crate) fn mesh_output_shared(&mut self, body: BodyId) -> Option<Arc<OutputMesh>> {
         let m = self.doc.meshes.get(&body)?.0.clone();
         if let Some((k, o)) = self.mesh_outputs.get(&body)
             && Arc::ptr_eq(k, &m)
         {
-            return Some((**o).clone());
+            return Some(o.clone());
         }
-        let o = m.to_output();
-        self.mesh_outputs.insert(body, (m, Arc::new(o.clone())));
+        let o = Arc::new(m.to_output());
+        self.mesh_outputs.insert(body, (m, o.clone()));
         Some(o)
     }
 

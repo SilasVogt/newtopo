@@ -184,7 +184,7 @@ command degrades gracefully with no scene.
     open scene was never touched. `core::cancel::check()` unwinds with a
     `Cancelled` payload via `resume_unwind`, so the panic hook (and the
     crash file) never sees a cancel; `guard`-style catches must pass it on
-    (`cancel::resume_if_cancel`). Op jobs end with `scene.output()`, so the
+    (`cancel::resume_if_cancel`). Op jobs end with `scene.prepare_output()`, so the
     view rebuild after `adopt` evaluates nothing. Callers that need an
     op's outcome use `apply_then` / `apply_group_then`; `apply` still
     returns it when the computation finished inside the call

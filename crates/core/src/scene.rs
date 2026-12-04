@@ -56,6 +56,28 @@ impl Drop for BodyCache {
     }
 }
 
+/// One body's evaluation for the document with fingerprint `fp`.
+#[derive(Clone)]
+struct EvalEntry {
+    fp: u64,
+    ev: Arc<BodyEval>,
+    /// How many validation issues of `ev` block an op (all but fan
+    /// fallbacks), once known. It travels with `ev`: a new evaluation is a
+    /// new entry, so the count can't outlive the evaluation it describes.
+    blocking: Option<usize>,
+}
+
+/// The fingerprints ([`Scene::fingerprint_of`]) of one document, per body.
+/// Holding the document keeps its allocation alive, so a later document
+/// can't get the same address and be mistaken for it; documents behind an
+/// `Arc` are never changed in place (a change makes a new snapshot).
+#[derive(Clone, Default)]
+struct FpCache {
+    doc: Option<Arc<Document>>,
+    eval: HashMap<BodyId, u64>,
+    cad: HashMap<BodyId, u64>,
+}
+
 /// Where an open preview started.
 struct PreviewMark {
     doc: Arc<Document>,
@@ -78,7 +100,9 @@ pub struct Scene {
     /// [`Scene::begin_preview`]).
     preview: Option<PreviewMark>,
     bodies: BTreeMap<BodyId, Arc<BodyCache>>,
-    evals: BTreeMap<BodyId, (u64, Arc<BodyEval>)>,
+    evals: BTreeMap<BodyId, EvalEntry>,
+    /// Fingerprints of the current document (see [`Scene::fingerprint`]).
+    fps: std::sync::Mutex<FpCache>,
     stashed: Option<(u64, BodyId, BodyEval)>,
     outputs: Vec<OutputMesh>,
     links: HashMap<BodyId, Arc<crate::link::LinkSets>>,
@@ -130,6 +154,7 @@ impl Scene {
             preview: None,
             bodies: BTreeMap::new(),
             evals: BTreeMap::new(),
+            fps: std::sync::Mutex::new(FpCache::default()),
             stashed: None,
             outputs: vec![],
             links: HashMap::new(),
@@ -168,6 +193,9 @@ impl Scene {
             }),
             bodies: self.bodies.clone(),
             evals: self.evals.clone(),
+            // Same document, so the same fingerprints; the fork fills its
+            // own copy from here on.
+            fps: std::sync::Mutex::new(self.fps_lock().clone()),
             stashed: None,
             outputs: vec![],
             links: self.links.clone(),
@@ -191,7 +219,7 @@ impl Scene {
                 || self
                     .evals
                     .get(&b.id)
-                    .is_some_and(|(f, _)| *f == self.fingerprint(b.id))
+                    .is_some_and(|e| e.fp == self.fingerprint(b.id))
         })
     }
 
@@ -298,6 +326,8 @@ impl Scene {
                 edge_polylines,
             }),
         );
+        // Fingerprints depend on the body's CAD data too.
+        self.clear_fingerprints();
         // An import is not an undo step (SPEC §4.7): the new body is added to
         // every stored snapshot too, so Undo and Redo never unload it.
         let entry = doc.bodies.last().cloned();
@@ -444,11 +474,13 @@ impl Scene {
             .map(|b| b.id)
             .filter(|b| self.bodies.contains_key(b) && !doc.meshes.contains_key(b))
             .collect();
-        let mut fresh: Vec<(BodyId, u64, BodyEval)> = Vec::new();
+        let mut fresh: Vec<(BodyId, u64, BodyEval, usize)> = Vec::new();
+        let mut fps: Vec<(BodyId, u64)> = Vec::new();
         for b in ids {
             crate::cancel::check();
             let fp_new = self.fingerprint_of(&doc, b);
-            if self.evals.get(&b).is_some_and(|(f, _)| *f == fp_new) {
+            fps.push((b, fp_new));
+            if self.evals.get(&b).is_some_and(|e| e.fp == fp_new) {
                 continue;
             }
             let before = self.blocking_count(b);
@@ -473,20 +505,57 @@ impl Scene {
                     issue_reason(&issues[0])
                 )));
             }
-            fresh.push((b, fp_new, ev));
+            let blocking = issues.len();
+            fresh.push((b, fp_new, ev, blocking));
         }
         self.commit(doc);
-        for (b, fp, ev) in fresh {
-            self.evals.insert(b, (fp, Arc::new(ev)));
+        // The fingerprints just computed are those of the committed
+        // document (`commit` moved it into `self.doc` unchanged).
+        self.seed_fingerprints(fps);
+        for (b, fp, ev, blocking) in fresh {
+            self.evals.insert(
+                b,
+                EvalEntry {
+                    fp,
+                    ev: Arc::new(ev),
+                    blocking: Some(blocking),
+                },
+            );
         }
         Ok(())
     }
 
+    /// How many validation issues of the body's current output block an op
+    /// (all but fan fallbacks): what [`Scene::validate`] would find, read
+    /// from the evaluation's entry once it was counted (by the gate that
+    /// accepted it, or by an earlier call).
     fn blocking_count(&mut self, b: BodyId) -> usize {
-        self.validate(b)
-            .into_iter()
-            .filter(|i| i.kind != eval::IssueKind::FanFallback)
-            .count()
+        let blocking = |v: Vec<Issue>| {
+            v.into_iter()
+                .filter(|i| i.kind != eval::IssueKind::FanFallback)
+                .count()
+        };
+        if self.has_mesh_edits(b) {
+            return blocking(self.mesh_issues(b));
+        }
+        if self.eval(b).is_none() {
+            return 0;
+        }
+        let e = &self.evals[&b];
+        let ctx = &self.bodies[&b].ctx;
+        if let Some(n) = e.blocking {
+            debug_assert_eq!(
+                n,
+                blocking(eval::validate_body(ctx, &e.ev)),
+                "stale blocking count"
+            );
+            return n;
+        }
+        let n = blocking(eval::validate_body(ctx, &e.ev));
+        if let Some(e) = self.evals.get_mut(&b) {
+            e.blocking = Some(n);
+        }
+        n
     }
 
     /// Keep an evaluation computed for a candidate document (saves the
@@ -547,6 +616,12 @@ impl Scene {
         self.preview.as_ref().map(|m| m.doc.as_ref())
     }
 
+    /// [`Scene::preview_base`], shared (cheap). It is the same snapshot for
+    /// the whole preview unless an import adds its body to it.
+    pub fn preview_base_arc(&self) -> Option<Arc<Document>> {
+        self.preview.as_ref().map(|m| m.doc.clone())
+    }
+
     /// Run `f` on the scene as it was before the preview (read-only use:
     /// views, stats), then return to the previewed state. `None` without a
     /// preview.
@@ -558,12 +633,15 @@ impl Scene {
         // base would otherwise leave the scene to evaluate the preview
         // again on its next read (the evaluation caches keep the work).
         let evals = self.evals.clone();
+        // Likewise the fingerprints (they name the document they are for).
+        let fps = self.fps_lock().clone();
         // Put the preview back even if `f` panics (callers catch panics).
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.doc = current;
         self.coalesce = coalesce;
         self.preview = Some(mark);
         self.evals = evals;
+        *self.fps_lock() = fps;
         self.stashed = None;
         match r {
             Ok(r) => Some(r),
@@ -650,8 +728,57 @@ impl Scene {
         }
     }
 
+    /// [`Scene::fingerprint_of`] the current document, computed once per
+    /// document and body.
     fn fingerprint(&self, body: BodyId) -> u64 {
-        self.fingerprint_of(&self.doc, body)
+        if !self.bodies.contains_key(&body) {
+            return 0;
+        }
+        let mut c = self.fps_for_doc();
+        if let Some(&f) = c.eval.get(&body) {
+            debug_assert_eq!(f, self.fingerprint_of(&self.doc, body), "stale fingerprint");
+            return f;
+        }
+        let f = self.fingerprint_of(&self.doc, body);
+        c.eval.insert(body, f);
+        f
+    }
+
+    /// The fingerprint cache, emptied first if it was for another document.
+    fn fps_for_doc(&self) -> std::sync::MutexGuard<'_, FpCache> {
+        let mut c = self.fps_lock();
+        if !c.doc.as_ref().is_some_and(|d| Arc::ptr_eq(d, &self.doc)) {
+            *c = FpCache {
+                doc: Some(self.doc.clone()),
+                ..Default::default()
+            };
+        }
+        c
+    }
+
+    /// Fingerprints computed for the document that is now current.
+    fn seed_fingerprints(&self, fps: Vec<(BodyId, u64)>) {
+        let mut c = self.fps_for_doc();
+        for (b, f) in fps {
+            debug_assert_eq!(f, self.fingerprint_of(&self.doc, b));
+            c.eval.insert(b, f);
+        }
+    }
+
+    /// Forget every fingerprint (a body's CAD data was added).
+    fn clear_fingerprints(&self) {
+        *self.fps_lock() = FpCache::default();
+    }
+
+    /// A panic while computing a fingerprint leaves the lock poisoned and
+    /// maybe an entry missing, never a wrong one: carry on with it emptied.
+    fn fps_lock(&self) -> std::sync::MutexGuard<'_, FpCache> {
+        self.fps.lock().unwrap_or_else(|poisoned| {
+            let mut g = poisoned.into_inner();
+            *g = FpCache::default();
+            self.fps.clear_poison();
+            g
+        })
     }
 
     fn fingerprint_of(&self, d: &Document, body: BodyId) -> u64 {
@@ -702,16 +829,23 @@ impl Scene {
     /// Evaluate one body (cached).
     pub fn eval(&mut self, body: BodyId) -> Option<&BodyEval> {
         let fp = self.fingerprint(body);
-        let fresh = self.evals.get(&body).is_some_and(|(f, _)| *f == fp);
+        let fresh = self.evals.get(&body).is_some_and(|e| e.fp == fp);
         if !fresh {
             let c = self.bodies.get(&body)?;
             let mut caches = self.caches_lock();
             let cache = caches.entry(body).or_default();
             let ev = eval::evaluate_with(&c.ctx, &self.doc, body, cache);
             drop(caches);
-            self.evals.insert(body, (fp, Arc::new(ev)));
+            self.evals.insert(
+                body,
+                EvalEntry {
+                    fp,
+                    ev: Arc::new(ev),
+                    blocking: None,
+                },
+            );
         }
-        self.evals.get(&body).map(|(_, e)| &**e)
+        self.evals.get(&body).map(|e| &*e.ev)
     }
 
     /// Evaluate a body for a candidate document (no caching).
@@ -746,17 +880,35 @@ impl Scene {
     /// edited mesh if it has mesh edits (SPEC §9.5), otherwise its
     /// evaluated output (lazy; only dirty bodies re-evaluate).
     pub fn output(&mut self) -> &[OutputMesh] {
+        self.outputs = self.output_vec();
+        &self.outputs
+    }
+
+    /// [`Scene::output`] as a vector of its own (one copy of the meshes).
+    pub fn output_vec(&mut self) -> Vec<OutputMesh> {
+        let mut out = Vec::with_capacity(self.doc.bodies.len());
+        self.each_output(|m| out.push(m.clone()));
+        out
+    }
+
+    /// Evaluate what [`Scene::output`] shows, without copying it (a
+    /// computation ends with this, so the view built after it evaluates
+    /// nothing).
+    pub fn prepare_output(&mut self) {
+        self.each_output(|_| {});
+    }
+
+    /// Visit the output of every body, in document order, as
+    /// [`Scene::output`] lists it.
+    fn each_output(&mut self, mut f: impl FnMut(&OutputMesh)) {
         let ids: Vec<BodyId> = self.doc.bodies.iter().map(|b| b.id).collect();
-        let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(m) = self.mesh_output(id) {
-                out.push(m);
+            if let Some(m) = self.mesh_output_shared(id) {
+                f(&m);
             } else if let Some(ev) = self.eval(id) {
-                out.push(ev.mesh.clone());
+                f(&ev.mesh);
             }
         }
-        self.outputs = out;
-        &self.outputs
     }
 
     /// Evaluated (CAD-stage) output of one body, which the CAD tools work
@@ -766,11 +918,10 @@ impl Scene {
         self.eval(body).map(|e| &e.mesh)
     }
 
+    /// Totals of [`Scene::output`], read in place.
     pub fn stats(&mut self) -> MeshStats {
         let mut s = MeshStats::default();
-        for m in self.output() {
-            s += m.stats();
-        }
+        self.each_output(|m| s += m.stats());
         s
     }
 
@@ -805,11 +956,10 @@ impl Scene {
         if self.has_mesh_edits(body) {
             return self.mesh_issues(body);
         }
-        let Some(ev) = self.eval(body).cloned() else {
+        if self.eval(body).is_none() {
             return vec![];
-        };
-        let c = &self.bodies[&body];
-        eval::validate_body(&c.ctx, &ev)
+        }
+        eval::validate_body(&self.bodies[&body].ctx, &self.evals[&body].ev)
     }
 
     /// Validation issues of every body, excluding informational ones.
@@ -831,15 +981,18 @@ impl Scene {
         if self.eval(body).is_none() {
             return vec![];
         }
-        // The shared evaluation, not a copy of its mesh.
-        let ev = self.evals[&body].1.clone();
+        let ev = &self.evals[&body].ev;
         let c = &self.bodies[&body];
+        // Once per face: freeform faces sample the surface.
+        let mut bends: HashMap<FaceId, Bend> = HashMap::new();
         ev.patches
             .iter()
             .map(|p| PatchInfo {
                 id: p.id,
                 face: p.face,
-                bend: bend_class(&c.ctx, c.ctx.face(p.face)),
+                bend: *bends
+                    .entry(p.face)
+                    .or_insert_with(|| bend_class(&c.ctx, c.ctx.face(p.face))),
                 area: p.area,
                 spread_rule: self.rule_on_patch(&p.id),
                 closed: p.closed_patch(c.ctx.face(p.face)),
@@ -1545,5 +1698,286 @@ mod poison_tests {
         assert!(!scene.caches.is_poisoned());
         scene.caches_lock().entry(BodyId(1)).or_default();
         assert_eq!(scene.caches_lock().len(), 1, "and usable again");
+    }
+}
+
+/// The per-document caches (fingerprints, the gate's blocking count, the
+/// statistics read in place) always give what a scene without them would
+/// compute now: after ops, undo, redo, previews, imports, mesh edits, a
+/// replaced document or body, and on forks.
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use crate::doc::Spacing;
+    use crate::ops::PatchSel;
+    use newtopo_kernel::mock::{MockBody, MockKernel};
+
+    fn grid(b: BodyId, face: u32, n: u32) -> Op {
+        Op::Grid {
+            patches: PatchSel {
+                body: Some(b),
+                faces: vec![face],
+                ..Default::default()
+            },
+            u: n,
+            v: n,
+            start_on_seam: false,
+            spacing: Spacing::ArcLength,
+        }
+    }
+
+    fn import(s: &mut Scene, k: &MockKernel, x: f64) -> BodyId {
+        s.add_kernel_body(
+            k.add_box([x, 1.0, 1.0].into()),
+            Default::default(),
+            Default::default(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// A small valid edit of a baked mesh: free vertices moved off their
+    /// faces a little.
+    fn edited(m: &crate::meshedit::EditMesh, by: f64) -> crate::meshedit::EditMesh {
+        let mut out = m.clone();
+        let mut push = vec![DVec3::ZERO; m.positions.len()];
+        for p in &m.polygons {
+            for (k, &v) in p.verts.iter().enumerate() {
+                push[v as usize] += p.normals[k];
+            }
+        }
+        for (i, p) in out.positions.iter_mut().enumerate() {
+            if !m.pinned[i] {
+                *p += push[i].normalize_or_zero() * by;
+            }
+        }
+        out
+    }
+
+    /// Every cached value equals what is computed from scratch for the
+    /// current document (a fresh evaluation cache, no fingerprint cache).
+    fn check(s: &mut Scene, what: &str) {
+        let doc = s.doc_arc();
+        let mut total = MeshStats::default();
+        let blocking = |v: Vec<Issue>| {
+            v.into_iter()
+                .filter(|i| i.kind != eval::IssueKind::FanFallback)
+                .count()
+        };
+        for b in s.body_ids() {
+            assert_eq!(
+                s.fingerprint(b),
+                s.fingerprint_of(&doc, b),
+                "{what}: fingerprint"
+            );
+            assert_eq!(
+                s.current_cad_fingerprint(b),
+                s.cad_fingerprint(&doc, b),
+                "{what}: CAD fingerprint"
+            );
+            let (n, st) = match doc.meshes.get(&b) {
+                Some(m) => (blocking(s.mesh_issues(b)), m.0.to_output().stats()),
+                None => {
+                    let ctx = &s.bodies[&b].ctx;
+                    let mut cache = eval::cache::EvalCache::default();
+                    let ev = eval::evaluate_with(ctx, &doc, b, &mut cache);
+                    (blocking(eval::validate_body(ctx, &ev)), ev.mesh.stats())
+                }
+            };
+            assert_eq!(s.blocking_count(b), n, "{what}: blocking count");
+            total += st;
+        }
+        assert_eq!(s.stats(), total, "{what}: statistics");
+        let out: Vec<MeshStats> = s.output().iter().map(|m| m.stats()).collect();
+        let mut sum = MeshStats::default();
+        out.into_iter().for_each(|m| sum += m);
+        assert_eq!(sum, total, "{what}: output");
+    }
+
+    #[test]
+    fn caches_follow_every_change_of_the_document() {
+        let k = Arc::new(MockKernel::default());
+        let mut s = Scene::new(k.clone());
+        let a = import(&mut s, &k, 2.0);
+        check(&mut s, "import");
+        s.apply(grid(a, 0, 3)).unwrap();
+        check(&mut s, "op");
+        s.apply(grid(a, 0, 5)).unwrap();
+        check(&mut s, "count change");
+        assert!(s.undo());
+        check(&mut s, "undo");
+        assert!(s.redo());
+        check(&mut s, "redo");
+        s.apply_all(vec![grid(a, 1, 2), grid(a, 2, 2)]).unwrap();
+        check(&mut s, "batch");
+
+        s.begin_preview();
+        check(&mut s, "preview begin");
+        s.apply(grid(a, 3, 4)).unwrap();
+        check(&mut s, "preview step");
+        s.with_preview_base(|s| check(s, "preview base"));
+        check(&mut s, "back from the preview base");
+        s.commit_preview();
+        check(&mut s, "preview commit");
+        s.begin_preview();
+        s.apply(grid(a, 4, 4)).unwrap();
+        let b = import(&mut s, &k, 3.0);
+        check(&mut s, "import in a preview");
+        s.cancel_preview();
+        check(&mut s, "preview cancel");
+        s.begin_preview();
+        s.apply(grid(b, 0, 2)).unwrap();
+        assert!(s.undo(), "undo cancels the preview");
+        check(&mut s, "undo in a preview");
+
+        // Mesh edits: stored, amended, locked, undone, discarded.
+        let m = s.editable_mesh(a).unwrap();
+        assert!(s.set_meshes(vec![(a, Some(edited(&m, 0.01)))]).unwrap());
+        check(&mut s, "mesh edit");
+        s.amend_meshes(vec![(a, Some(edited(&m, 0.02)))]).unwrap();
+        check(&mut s, "amended mesh edit");
+        assert!(s.apply(grid(a, 5, 3)).is_err(), "the CAD lock holds");
+        check(&mut s, "refused op");
+        s.apply(grid(b, 1, 3)).unwrap();
+        check(&mut s, "op next to a mesh edit");
+        assert!(s.undo());
+        check(&mut s, "undo next to a mesh edit");
+        assert_eq!(s.discard_mesh_edits(&[a]).unwrap(), 1);
+        check(&mut s, "mesh edits discarded");
+        assert!(s.undo());
+        check(&mut s, "discard undone");
+
+        // A fork computes on its own copy and leaves this scene's alone.
+        let mut f = s.fork();
+        check(&mut f, "fork");
+        f.apply(grid(b, 2, 5)).unwrap();
+        check(&mut f, "op on the fork");
+        check(&mut s, "scene beside a changed fork");
+        assert_ne!(f.fingerprint(b), s.fingerprint(b));
+
+        // The document or a body replaced.
+        let brep = MockBody::make_box(DVec3::new(2.0, 1.0, 1.0)).to_brep_bytes();
+        assert!(s.discard_mesh_edits(&[a]).unwrap() == 1);
+        let r = s
+            .replace_body_with_report(a, &brep, Default::default(), Default::default())
+            .unwrap();
+        check(&mut s, "body replaced");
+        assert!(r.new_body.is_some());
+        s.try_set_document(Document::default()).unwrap();
+        check(&mut s, "document replaced");
+        assert!(s.undo());
+        check(&mut s, "replaced document undone");
+    }
+
+    /// The gate compares the new output's problems with the old output's;
+    /// a count kept from an earlier validation is the one a validation now
+    /// would give, also for an evaluation the gate did not make.
+    #[test]
+    fn the_blocking_count_is_kept_with_its_evaluation() {
+        let k = Arc::new(MockKernel::default());
+        let mut s = Scene::new(k.clone());
+        let a = import(&mut s, &k, 2.0);
+        let _ = s.output();
+        assert_eq!(s.evals[&a].blocking, None, "not counted yet");
+        s.apply(grid(a, 0, 3)).unwrap();
+        assert!(s.evals[&a].blocking.is_some(), "the gate counted it");
+        assert!(s.undo());
+        let _ = s.output();
+        assert_eq!(s.evals[&a].blocking, None, "a new evaluation, not counted");
+        check(&mut s, "after undo");
+        assert!(s.evals[&a].blocking.is_some(), "counted once read");
+    }
+
+    /// With problems in the current output (kept by `apply_unchecked`),
+    /// an op that adds none is accepted and one that adds some is refused,
+    /// whether the gate counts the old problems or reads a kept count.
+    #[test]
+    fn the_gate_compares_with_the_problems_already_there() {
+        let k = Arc::new(MockKernel::default());
+        let mut s = Scene::new(k.clone());
+        let b = s
+            .add_kernel_body(
+                k.add_box([8.0, 4.0, 2.0].into()),
+                Default::default(),
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        s.apply(grid(b, 1, 3)).unwrap();
+        let m = s.output_of(b).unwrap().clone();
+        // A weld inside one polygon that the gate refuses for what it does
+        // to the output (not for a reason of its own).
+        let gate_reasons: Vec<String> = [
+            eval::IssueKind::Flipped,
+            eval::IssueKind::NonManifold,
+            eval::IssueKind::Degenerate,
+            eval::IssueKind::ZeroLengthEdge,
+            eval::IssueKind::NotSimple,
+            eval::IssueKind::OpenBoundary,
+            eval::IssueKind::AnchorOff,
+        ]
+        .into_iter()
+        .map(|kind| {
+            let i = Issue {
+                kind,
+                message: String::new(),
+                polygon: None,
+                vertices: vec![],
+            };
+            format!("can't do that: {}", issue_reason(&i))
+        })
+        .collect();
+        let weld = m
+            .polygons
+            .iter()
+            .flat_map(|p| {
+                p.verts
+                    .iter()
+                    .flat_map(|&i| p.verts.iter().map(move |&j| (i, j)))
+            })
+            .filter(|(i, j)| i != j)
+            .map(|(i, j)| Op::Weld {
+                body: Some(b),
+                from: m.vertices[i as usize].key.clone(),
+                to: m.vertices[j as usize].key.clone(),
+                confirmed: true,
+            })
+            .find(|op| {
+                s.fork()
+                    .apply(op.clone())
+                    .is_err_and(|r| gate_reasons.contains(&r.reason))
+            })
+            .expect("a weld the gate refuses");
+        s.apply_unchecked(weld).unwrap();
+        let n = s.blocking_count(b);
+        assert!(n > 0, "the output has problems now");
+        check(&mut s, "invalid output");
+        // Grids on the other faces: some leave the problems as they are
+        // (accepted), some add to them (refused). Each is decided against
+        // the count kept from the step before.
+        let (mut accepted, mut refused) = (0, 0);
+        for f in [0, 2, 3, 4, 5] {
+            for n_lines in [2, 3] {
+                let kept = s.evals[&b].blocking;
+                assert!(kept.is_some(), "the count is kept");
+                let fresh = s.fork().apply(grid(b, f, n_lines)).is_ok();
+                match s.apply(grid(b, f, n_lines)) {
+                    Ok(_) => {
+                        assert!(fresh);
+                        accepted += 1;
+                        assert!(s.evals[&b].blocking.unwrap() <= kept.unwrap());
+                    }
+                    Err(_) => {
+                        assert!(!fresh);
+                        refused += 1;
+                    }
+                }
+                check(&mut s, "a grid next to the problems");
+            }
+        }
+        assert!(accepted > 0 && refused > 0, "{accepted} / {refused}");
+        while s.undo() {
+            check(&mut s, "undo");
+        }
     }
 }
