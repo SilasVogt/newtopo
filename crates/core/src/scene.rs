@@ -533,8 +533,9 @@ impl Scene {
     /// gate that accepted it, or by an earlier call).
     fn blocking_issues(&mut self, b: BodyId) -> Vec<BlockKey> {
         if self.has_mesh_edits(b) {
-            let issues = self.mesh_issues(b);
-            return block_keys(&issues, self.output_of(b));
+            // Mesh issues name no polygon, so they have no CAD face; don't
+            // evaluate the CAD stage of a mesh-edited body for them.
+            return block_keys(&self.mesh_issues(b), None);
         }
         if self.eval(b).is_none() {
             return vec![];
@@ -1969,15 +1970,7 @@ mod cache_tests {
                 "{what}: CAD fingerprint"
             );
             let (keys, st) = match doc.meshes.get(&b) {
-                Some(m) => {
-                    let issues = s.mesh_issues(b);
-                    let cad = {
-                        let ctx = &s.bodies[&b].ctx;
-                        let mut cache = eval::cache::EvalCache::default();
-                        eval::evaluate_with(ctx, &doc, b, &mut cache).mesh
-                    };
-                    (block_keys(&issues, Some(&cad)), m.0.to_output().stats())
-                }
+                Some(m) => (block_keys(&s.mesh_issues(b), None), m.0.to_output().stats()),
                 None => {
                     let ctx = &s.bodies[&b].ctx;
                     let mut cache = eval::cache::EvalCache::default();
