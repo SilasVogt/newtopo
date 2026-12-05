@@ -115,6 +115,26 @@ pub struct ViewData {
 }
 
 impl ViewData {
+    /// Show or hide the vertex dots, as building the view again with
+    /// [`DisplayParams::show_verts`] set that way would: the dots are
+    /// exactly the view's vertices, in order, and nothing else in the base
+    /// scene is a point.
+    pub fn set_vertex_dots(&mut self, show: bool, colors: &OverlayColors) {
+        let points = if show {
+            self.verts
+                .iter()
+                .map(|v| newtopo_render::scene::PointMark {
+                    pos: v.pos.to_array(),
+                    size: 5.0,
+                    color: colors.vertex,
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        Arc::make_mut(&mut self.base).points = points;
+    }
+
     pub fn body(&self, id: BodyId) -> Option<&BodyInfo> {
         self.bodies.iter().find(|b| b.id == id)
     }
@@ -289,7 +309,7 @@ pub fn from_scene(scene: &mut Scene, p: &DisplayParams) -> ViewData {
             return vd.finish(RenderScene::default(), p, vec![], vec![], vec![]);
         }
     };
-    match guard(|| scene.output().to_vec()) {
+    match guard(|| scene.output_vec()) {
         Ok(o) => vd.outputs = o,
         Err(e) => vd.error = Some(e),
     }
@@ -315,8 +335,15 @@ pub fn from_scene(scene: &mut Scene, p: &DisplayParams) -> ViewData {
             })
             .unwrap_or_default();
             let m = e.transform;
-            for info in &p {
-                let Ok(Some(bi)) = guard(|| scene.bend_info(&info.id)) else {
+            // One pass for the body; flat patches have none. If it panics,
+            // patch by patch, so only the patch at fault has no arrow.
+            let infos = guard(|| scene.bend_infos(e.id, &p)).unwrap_or_else(|_| {
+                p.iter()
+                    .map(|i| guard(|| scene.bend_info(&i.id)).ok().flatten())
+                    .collect()
+            });
+            for (info, bi) in p.iter().zip(infos) {
+                let Some(bi) = bi else {
                     continue;
                 };
                 let arrow = |a: &newtopo_core::scene::BendArrow| {
@@ -358,11 +385,11 @@ pub fn from_scene(scene: &mut Scene, p: &DisplayParams) -> ViewData {
             .unwrap_or(DEFAULT_BODY_COLOR);
         let mut bmin = Vec3::splat(f32::INFINITY);
         let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-        let output = vd.outputs.iter().find(|o| o.body == entry.id).cloned();
+        let output = vd.outputs.iter().find(|o| o.body == entry.id);
 
         // Surfaces.
         if p.preview {
-            if let Some(out) = &output {
+            if let Some(out) = output {
                 let wpos: Vec<Vec3> = out.vertices.iter().map(|v| xf(&m, v.position)).collect();
                 for poly in &out.polygons {
                     let pts: Vec<Vec3> = poly.verts.iter().map(|&i| wpos[i as usize]).collect();
@@ -393,10 +420,11 @@ pub fn from_scene(scene: &mut Scene, p: &DisplayParams) -> ViewData {
                 }
             }
         } else {
-            match guard(|| {
-                scene.body_view(entry.id).map(|bv| {
-                    let faces: Vec<_> = bv.face_meshes.to_vec();
-                    let edges: Vec<(usize, Vec<glam::DVec3>)> = bv
+            // Read in place: the display tessellation is not copied.
+            let sc: &Scene = scene;
+            match guard(move || {
+                sc.body_view(entry.id).map(|bv| {
+                    let edges: Vec<(usize, &Vec<glam::DVec3>)> = bv
                         .edge_polylines
                         .iter()
                         .enumerate()
@@ -406,9 +434,8 @@ pub fn from_scene(scene: &mut Scene, p: &DisplayParams) -> ViewData {
                                 .get(*i)
                                 .is_none_or(|e| !e.seam && !e.degenerate)
                         })
-                        .map(|(i, pl)| (i, pl.clone()))
                         .collect();
-                    (faces, edges)
+                    (bv.face_meshes, edges)
                 })
             }) {
                 Ok(Some((faces, cad_edges))) => {
@@ -464,7 +491,7 @@ pub fn from_scene(scene: &mut Scene, p: &DisplayParams) -> ViewData {
         }
 
         // Edges and vertices from the output mesh.
-        if let Some(out) = &output {
+        if let Some(out) = output {
             let wpos: Vec<Vec3> = out.vertices.iter().map(|v| xf(&m, v.position)).collect();
             let polys: Vec<Vec<u32>> = out.polygons.iter().map(|p| p.verts.clone()).collect();
             let mut bt = BodyTopo {
@@ -563,7 +590,7 @@ pub fn from_meshes(
             return vd.finish(RenderScene::default(), p, vec![], vec![], vec![]);
         }
     };
-    match guard(|| scene.output().to_vec()) {
+    match guard(|| scene.output_vec()) {
         Ok(o) => vd.outputs = o,
         Err(e) => vd.error = Some(e),
     }
@@ -846,6 +873,76 @@ mod tests {
             })
             .sum();
         assert!((area - 3.0).abs() < 1e-5);
+    }
+
+    /// Adding or dropping the vertex dots in place gives the base scene a
+    /// build with `show_verts` set that way gives, for every builder.
+    #[test]
+    fn vertex_dots_in_place_equal_a_rebuild() {
+        let bodies = newtopo_render::synth::demo_bodies();
+        let (on, off) = (
+            DisplayParams {
+                show_verts: true,
+                ..params()
+            },
+            params(),
+        );
+        let mut vd = from_demo(&bodies, &off);
+        vd.set_vertex_dots(true, &on.colors);
+        assert_eq!(*vd.base, *from_demo(&bodies, &on).base, "demo");
+        vd.set_vertex_dots(false, &off.colors);
+        assert_eq!(*vd.base, *from_demo(&bodies, &off).base, "demo, off again");
+
+        use newtopo_kernel::mock::{MockBody, MockKernel};
+        let mut scene = Scene::new(Arc::new(MockKernel::new()));
+        let b = scene
+            .add_body(
+                &MockBody::make_box(glam::DVec3::new(4.0, 3.0, 2.0)).to_brep_bytes(),
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap();
+        scene
+            .apply(newtopo_core::Op::Grid {
+                patches: newtopo_core::ops::PatchSel {
+                    body: Some(b),
+                    faces: vec![0],
+                    ..Default::default()
+                },
+                u: 3,
+                v: 2,
+                start_on_seam: false,
+                spacing: newtopo_core::doc::Spacing::ArcLength,
+            })
+            .unwrap();
+        for preview in [false, true] {
+            let on = DisplayParams {
+                preview,
+                ..on.clone()
+            };
+            let off = DisplayParams {
+                preview,
+                ..off.clone()
+            };
+            let mut vd = from_scene(&mut scene, &off);
+            vd.set_vertex_dots(true, &on.colors);
+            assert_eq!(*vd.base, *from_scene(&mut scene, &on).base, "scene");
+            let mut vd = from_scene(&mut scene, &on);
+            vd.set_vertex_dots(false, &off.colors);
+            assert_eq!(*vd.base, *from_scene(&mut scene, &off).base, "scene, off");
+        }
+        let meshes: std::collections::BTreeMap<_, _> =
+            [(b, scene.editable_mesh(b).unwrap())].into();
+        let on = DisplayParams { mesh: true, ..on };
+        let off = DisplayParams { mesh: true, ..off };
+        let mut vd = from_meshes(&mut scene, &meshes, &off);
+        vd.set_vertex_dots(true, &on.colors);
+        assert_eq!(
+            *vd.base,
+            *from_meshes(&mut scene, &meshes, &on).base,
+            "meshes"
+        );
+        assert!(!vd.base.points.is_empty());
     }
 
     #[test]

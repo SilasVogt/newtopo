@@ -96,12 +96,17 @@ pub enum Held {
 }
 
 /// What the panels last read from the evaluated scene, shown again while
-/// reading would have to evaluate ([`AppState::may_evaluate`]).
+/// reading would have to evaluate ([`AppState::may_evaluate`]), and
+/// without reading again while the document is the one it was read from.
 #[derive(Clone, Debug, Default)]
 pub struct EvalReads {
     pub stats: Option<newtopo_core::MeshStats>,
     pub dormant: usize,
     pub dormant_reasons: Vec<(u32, String)>,
+    /// The document each value was read from.
+    pub stats_of: Option<crate::docstate::DocOf>,
+    pub dormant_of: Option<crate::docstate::DocOf>,
+    pub reasons_of: Option<crate::docstate::DocOf>,
 }
 
 /// What ran last, for the problem report.
