@@ -75,6 +75,14 @@ pub const MODELS: &[RefModel] = &[
         name: "assembly",
         build: assembly,
     },
+    RefModel {
+        name: "slotted_cylinder",
+        build: slotted_cylinder,
+    },
+    RefModel {
+        name: "thin_pipe",
+        build: thin_pipe,
+    },
 ];
 
 fn err(e: shim::cxx::Exception) -> anyhow::Error {
@@ -245,6 +253,25 @@ pub fn cylinder_chamfered(b: &mut Builder) -> Result<Nodes> {
     let c = b.cylinder(15.0, 40.0)?;
     let id = b.chamfer(c, &[], 2.0)?;
     Ok(single("Chamfered cylinder", id))
+}
+
+/// Cylinder with a slot cut into its side. The slot's straight sides lie at
+/// 45° and 135°, exactly on generators that Connect A = 8 adds.
+pub fn slotted_cylinder(b: &mut Builder) -> Result<Nodes> {
+    let c = b.cylinder(10.0, 40.0)?;
+    let w = 10.0 * (PI / 4.0).sin();
+    let slot = b.boxed(DVec3::new(-w, 5.0, 10.0), DVec3::new(2.0 * w, 10.0, 20.0))?;
+    let id = b.cut(c, &[slot])?;
+    Ok(single("Slotted cylinder", id))
+}
+
+/// Thin-walled pipe: many segments on the bore bulge past the 8 placeholder
+/// segments of the outer rims.
+pub fn thin_pipe(b: &mut Builder) -> Result<Nodes> {
+    let outer = b.cylinder(10.0, 20.0)?;
+    let bore = b.rod(DVec3::new(0.0, 0.0, -1.0), DVec3::Z, 9.7, 22.0)?;
+    let id = b.cut(outer, &[bore])?;
+    Ok(single("Thin pipe", id))
 }
 
 pub fn plate_holes(b: &mut Builder) -> Result<Nodes> {

@@ -236,8 +236,8 @@ evaluated output mesh. The output mesh is a cache, never the source of truth.
 **Closed edges, seams and poles.** These need explicit handling because OCCT
 represents them in ways that don't map to polygons directly:
 - **Shared vertices close exactly.** Pcurve end points that belong to the same
-  CAD vertex are snapped to their mean in UV (within 0.1 % of the face's
-  parameter span) before the arrangement is built, so loops close whatever
+  CAD vertex are snapped to their mean in UV (within 1 % of the face's
+  parameter span, per axis) before the arrangement is built, so loops close whatever
   the STEP file's vertex tolerance is (exporters often leave gaps far above
   the arrangement's own tolerance). Copies of one vertex on both sides of a
   seam are a period apart and stay separate.
@@ -931,6 +931,13 @@ Adds lines that follow the way a face bends.
   auto-fill connects them. Lines never extend into unselected patches.
 - Flat patches (non-ring planes) can't be connected: toast suggests Surface
   Grid, Slice or auto-fill.
+- New segments on a curved edge can bulge past a neighbouring face's opposite
+  edge while that edge is still coarse, which would fold the neighbour's
+  polygon. The op is refused; when the folded polygon belongs to a face and
+  the op adds Connect, Grid or Slice lines, the toast says to add lines along
+  that edge first, or to try another count if the fold is on a face the op
+  gave lines. Other refusals give the generic reason.
+  Refusals name a problem the op adds, not one the body already had.
 - **Connect vertices**: in vertex mode, Connect with 2+ selected vertices makes
   `Join` rules between consecutive vertices (a line over the surface).
 - **AC**:
@@ -1976,7 +1983,8 @@ deterministic:
   (`crates/testmodels` → `.step`): box, filleted box, cylinder with chamfers,
   plate with a 4 × 4 hole grid, revolved bottle, torus, sphere (poles),
   cone with a sharp tip (apex), torus trimmed by one hole, X-symmetric bracket,
-  6-fold flange, small assembly with layers, names and colours. Optionally the
+  6-fold flange, small assembly with layers, names and colours, cylinder with a
+  slot in its side, thin-walled pipe. Optionally the
   public-domain NIST CAD test models for a large-file benchmark (downloaded at
   test time, not committed).
 - **Unit tests** for every AC in §6–§9.

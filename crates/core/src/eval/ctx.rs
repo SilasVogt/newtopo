@@ -80,6 +80,13 @@ impl FaceGeom {
     }
 }
 
+/// How far apart (per axis, as a fraction of the face's parameter span) two
+/// boundary curves may end at a shared CAD vertex and still be closed up. A
+/// sliver face a few tenths of a millimetre wide has gaps from the file's
+/// tolerance of more than 0.1 % of its span; copies of a vertex on both sides
+/// of a seam are a whole span apart.
+const CORNER_SNAP: f64 = 1e-2;
+
 /// Static data for one body.
 pub struct BodyCtx {
     pub kernel: Arc<dyn CadKernel>,
@@ -249,13 +256,7 @@ impl BodyCtx {
             // Per axis, so a long face (say a cylinder 10000 tall) can't pull
             // the two seam copies of a vertex, a period apart in the other
             // axis, into one cluster.
-            let snap = DVec2::new(
-                info.u_range.1 - info.u_range.0,
-                info.v_range.1 - info.v_range.0,
-            )
-            .abs()
-            .max(DVec2::splat(1e-12))
-                * 1e-3;
+            let snap = corner_snap(info.u_range, info.v_range);
             snap_shared_vertices(&mut curves, snap);
             let mut lo = DVec2::splat(f64::INFINITY);
             let mut hi = DVec2::splat(f64::NEG_INFINITY);
@@ -438,6 +439,14 @@ impl BodyCtx {
     }
 }
 
+/// [`CORNER_SNAP`] of a face's parameter span, per axis.
+fn corner_snap(u: (f64, f64), v: (f64, f64)) -> DVec2 {
+    DVec2::new(u.1 - u.0, v.1 - v.0)
+        .abs()
+        .max(DVec2::splat(1e-12))
+        * CORNER_SNAP
+}
+
 /// Moves curve end points that belong to the same CAD vertex and lie within
 /// `snap` of each other (per UV axis) onto their common mean, so loops close exactly.
 /// Copies of one vertex on both sides of a seam are a period apart and stay
@@ -518,6 +527,21 @@ mod tests {
         assert_eq!(cs[0].pts[1], DVec2::new(0.5, 0.0));
     }
 
+    /// A sliver face of a tester's STEP file (0.3 mm wide, 3e-4 in u): its
+    /// corners miss each other by 0.12 % of the span. Left open, the region
+    /// looked like it wrapped a period and couldn't be bridged.
+    #[test]
+    fn corners_of_a_sliver_face_close() {
+        let snap = corner_snap((0.001642836, 0.0019384261862374916), (-9.1e-5, 1.0));
+        let (a, b) = (0.0016428359980239905, 0.0016431870879758668);
+        let mut cs = vec![
+            curve(DVec2::new(a, -9.1e-5), DVec2::new(0.0018467, -1.6e-5), 0, 1),
+            curve(DVec2::new(0.0017384, 1.0), DVec2::new(b, -9.1e-5), 2, 0),
+        ];
+        snap_shared_vertices(&mut cs, snap);
+        assert_eq!(cs[0].pts[0], cs[1].pts[2], "the corner closes");
+    }
+
     #[test]
     fn seam_copies_stay_apart_on_a_long_face() {
         // A cylinder face [0, 2π] × [0, 10000]: the old single tolerance
@@ -527,7 +551,7 @@ mod tests {
             curve(DVec2::new(0.0, 0.0), DVec2::new(0.0, 10000.0), 0, 1),
             curve(DVec2::new(TAU, 0.0), DVec2::new(TAU, 10000.0), 0, 1),
         ];
-        snap_shared_vertices(&mut cs, DVec2::new(TAU, 10000.0) * 1e-3);
+        snap_shared_vertices(&mut cs, corner_snap((0.0, TAU), (0.0, 10000.0)));
         assert_eq!(cs[0].pts[0], DVec2::new(0.0, 0.0));
         assert_eq!(cs[1].pts[0], DVec2::new(TAU, 0.0));
         assert_eq!(cs[0].pts[2], DVec2::new(0.0, 10000.0));
