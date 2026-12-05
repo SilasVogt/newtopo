@@ -75,6 +75,10 @@ pub const MODELS: &[RefModel] = &[
         name: "assembly",
         build: assembly,
     },
+    RefModel {
+        name: "split_faces",
+        build: split_faces,
+    },
 ];
 
 fn err(e: shim::cxx::Exception) -> anyhow::Error {
@@ -173,11 +177,21 @@ impl Builder<'_> {
         self.keep(res)
     }
     pub fn fuse(&mut self, a: u32, tools: &[u32]) -> Result<u32> {
-        let r = ts::ts_boolean(self.store(), 0, a, tools);
+        let r = ts::ts_boolean(self.store(), 0, a, tools, true);
+        self.keep(r)
+    }
+    /// Fuse that keeps every operand face: a surface the operands share
+    /// stays split into several faces.
+    pub fn fuse_split(&mut self, a: u32, tools: &[u32]) -> Result<u32> {
+        let r = ts::ts_boolean(self.store(), 0, a, tools, false);
+        self.keep(r)
+    }
+    pub fn common(&mut self, a: u32, tool: u32) -> Result<u32> {
+        let r = ts::ts_boolean(self.store(), 2, a, &[tool], true);
         self.keep(r)
     }
     pub fn cut(&mut self, a: u32, tools: &[u32]) -> Result<u32> {
-        let r = ts::ts_boolean(self.store(), 1, a, tools);
+        let r = ts::ts_boolean(self.store(), 1, a, tools, true);
         self.keep(r)
     }
     pub fn revolve(&mut self, profile: &[(f64, f64)], spline: (i32, i32)) -> Result<u32> {
@@ -416,6 +430,40 @@ pub fn assembly(b: &mut Builder) -> Result<Nodes> {
             Some([0.95, 0.8, 0.1]),
             t(0.0, 0.0, -6.0) * rot_x,
         ),
+    ])
+}
+
+/// Faces of one surface written as several faces, as some exporters do
+/// (an outside tester's model, 2026-12): an arm whose rounded end is two
+/// quarter cylinders meeting at y = 0 and whose flat top and bottom are
+/// three coplanar faces each, and a rod made of two half cylinders with
+/// split end discs. The arm's flat sides run tangent into the rounded end
+/// on a different surface, so they must stay separate faces.
+pub fn split_faces(b: &mut Builder) -> Result<Nodes> {
+    let arm = b.boxed(DVec3::ZERO, DVec3::new(40.0, 10.0, 4.0))?;
+    let end = b.cylinder(5.0, 4.0)?;
+    let end = b.transform(end, DMat4::from_translation(DVec3::new(40.0, 5.0, 0.0)))?;
+    let left = b.boxed(DVec3::new(40.0, 0.0, -1.0), DVec3::new(10.0, 5.0, 6.0))?;
+    let right = b.boxed(DVec3::new(40.0, 5.0, -1.0), DVec3::new(10.0, 5.0, 6.0))?;
+    let q0 = b.common(end, left)?;
+    let q1 = b.common(end, right)?;
+    let arm = b.fuse_split(arm, &[q0, q1])?;
+    let rod = b.cylinder(6.0, 20.0)?;
+    let lo = b.boxed(DVec3::new(-10.0, -10.0, -1.0), DVec3::new(10.0, 20.0, 22.0))?;
+    let h0 = b.common(rod, lo)?;
+    let h1 = b.cut(rod, &[lo])?;
+    let rod = b.fuse_split(h0, &[h1])?;
+    let rod_at = DMat4::from_translation(DVec3::new(0.0, 30.0, 0.0));
+    Ok(vec![
+        node(
+            "Arm",
+            -1,
+            arm as i32,
+            "",
+            Some([0.3, 0.6, 0.4]),
+            DMat4::IDENTITY,
+        ),
+        node("Split rod", -1, rod as i32, "", None, rod_at),
     ])
 }
 

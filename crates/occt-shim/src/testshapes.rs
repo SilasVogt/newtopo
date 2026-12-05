@@ -46,7 +46,16 @@ pub mod ffi {
         fn ts_fillet(store: Pin<&mut Store>, body: u32, edges: &[u32], r: f64) -> Result<u32>;
         fn ts_chamfer(store: Pin<&mut Store>, body: u32, edges: &[u32], d: f64) -> Result<u32>;
         /// op: 0 fuse, 1 cut, 2 common. Tools are applied in one operation.
-        fn ts_boolean(store: Pin<&mut Store>, op: u8, a: u32, tools: &[u32]) -> Result<u32>;
+        /// `simplify` joins faces on the same surface afterwards; without
+        /// it the result keeps every face of the operands, as some
+        /// exporters write them.
+        fn ts_boolean(
+            store: Pin<&mut Store>,
+            op: u8,
+            a: u32,
+            tools: &[u32],
+            simplify: bool,
+        ) -> Result<u32>;
         /// Revolves a closed (r, z) profile 360° about +Z. Points with index in
         /// `[spline_from, spline_to]` are joined by one interpolated B-spline,
         /// the rest by lines; the last point connects back to the first.

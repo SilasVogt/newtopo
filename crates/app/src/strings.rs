@@ -196,6 +196,10 @@ pub const IMPORT_DAMAGED: &str = "Some faces are missing after healing. The file
 pub const IMPORT_OPTIONS: &str = "Import options";
 pub const IMPORT_HEAL: &str = "Heal geometry";
 pub const IMPORT_SEWING: &str = "Sewing tolerance";
+pub const IMPORT_MERGE: &str = "Merge faces on the same surface";
+pub const IMPORT_MERGE_TIP: &str = "Joins neighbouring faces that lie on the same plane, cylinder or other surface, \
+     so the edge between them goes away. The shape does not change. Turn off to keep faces \
+     the CAD file splits on purpose. Applies to new imports only.";
 pub const IMPORT_FILTER: &str = "CAD files";
 
 // Export

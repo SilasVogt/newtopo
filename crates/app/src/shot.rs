@@ -329,6 +329,15 @@ pub fn run(dir: &Path) -> anyhow::Result<()> {
             frames(8),
         ),
         (
+            "05-preferences-general.png",
+            Box::new(|a: &mut App| {
+                a.st.load_sample();
+                a.st.ui.prefs_open = true;
+                a.st.ui.prefs_tab = crate::prefs_ui::PrefsTab::General;
+            }),
+            frames(8),
+        ),
+        (
             "06-preview-wire.png",
             Box::new(|a: &mut App| {
                 a.st.load_sample();

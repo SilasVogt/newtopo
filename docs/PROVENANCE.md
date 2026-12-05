@@ -22,6 +22,7 @@ Where each non-trivial algorithm came from (SPEC §0 rule 4): public papers, ope
 | Snapping pcurve ends that share a CAD vertex (per-vertex proximity clusters, mean position) | Own design |
 | Sliver test for the 3D orientation check (Newell normal vs perimeter²) | Newell's method; threshold own design |
 | Preview transactions (snapshot document + undo/redo, commit as one step) | Own design on the existing snapshot undo (SPEC §4.7) |
+| Replace face correspondence | Own design from SPEC §8.1: intrinsic congruence and sampled surface/boundary checks at the same body-local placement, with no independent per-face transform search |
 | Background computations: work on a forked scene, cooperative cancel by unwinding with a marker payload (`core::cancel`), drop the fork on cancel | Own design (uses only `std::panic::resume_unwind` / `catch_unwind` as documented in the Rust standard library) |
 
 
@@ -40,9 +41,10 @@ Where each non-trivial algorithm came from (SPEC §0 rule 4): public papers, ope
 | Classification | `BRepTopAdaptor_FClass2d`, cached per face |
 | Tessellation | `BRepMesh_IncrementalMesh` per body (re-meshed when the tolerance changes, after `BRepTools::Clean`), `Poly_Triangulation` nodes/UVs; normals from the surface; winding flipped for REVERSED faces |
 | Healing | `ShapeFix_Shape` (+ `ShapeExtend_MsgRegistrator` message keys), `BRepBuilderAPI_Sewing` only when the body has free edges, closed shells → solids via `ShapeFix_Solid::SolidFromShell`, `BRepCheck_Analyzer` per face for the failed-face list |
+| Same-surface merge | `ShapeUpgrade_UnifySameDomain` (OCCT docs and header) with its `BRepTools_History`. Own design around it: a faces-only pass to find the removed edges, then a faces-and-edges pass with every other vertex kept (`KeepShapes`); per changed face `BRepCheck_Analyzer` + `BRepMesh_IncrementalMesh`, failures undone by keeping their source faces' edges and retrying; area (`BRepGProp::SurfaceProperties`) and solid volume (`BRepGProp::VolumeProperties`, adaptive) compared before and after |
 | XCAF import | `STEPCAFControl_Reader` / `IGESCAFControl_Reader`, `XCAFDoc_ShapeTool` (free shapes, components, referred shapes, locations), `XCAFDoc_ColorTool`, `XCAFDoc_LayerTool`, `TDataStd_Name`; unit conversion through `XCAFDoc_DocumentTool::SetLengthUnit` |
 | Import helper protocol (`progress <f> <msg>` lines, `warning: ` stderr lines, `sidecar.json` v1) | own design |
-| Test-shape builder | `BRepPrimAPI_*`, `BRepFilletAPI_*`, `BRepAlgoAPI_*`, `GeomAPI_Interpolate`, `BRepPrimAPI_MakeRevol/Prism`, `STEPCAFControl_Writer` |
+| Test-shape builder | `BRepPrimAPI_*`, `BRepFilletAPI_*`, `BRepAlgoAPI_*` (optionally without `SimplifyResult`, to keep split faces), `GeomAPI_Interpolate`, `BRepPrimAPI_MakeRevol/Prism`, `STEPCAFControl_Writer` |
 | Reference model shapes and dimensions | own design (SPEC §11 list) |
 
 

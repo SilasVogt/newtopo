@@ -81,6 +81,58 @@ fn assembly_sidecar_attributes() {
     k.unload(id);
 }
 
+/// SPEC §4.1, §8.1: the same-surface merge is on by default, the switch
+/// reaches the helper, `--no-heal` turns it off too, and names and colours
+/// stay with their bodies.
+#[test]
+fn merge_faces_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("split_faces.step");
+    newtopo_testmodels::write_model(newtopo_testmodels::model("split_faces").unwrap(), &p).unwrap();
+    let k = OcctKernel::new();
+    let faces = |o: ImportOptions| -> Vec<(String, Option<[f32; 3]>, usize, usize)> {
+        let f = run_import(&p, &o, &mut |_, _| true).unwrap();
+        f.bodies
+            .iter()
+            .map(|b| {
+                let id = k.load_brep(&b.brep).unwrap();
+                let n = k.topology(id).unwrap().faces.len();
+                k.unload(id);
+                assert_eq!(n, b.heal.faces_after);
+                (b.attrs.name.clone(), b.attrs.color, n, b.heal.faces_merged)
+            })
+            .collect()
+    };
+    let green = Some([0.3f32, 0.6, 0.4]);
+    let on = faces(opts());
+    let off = faces(ImportOptions {
+        merge_faces: false,
+        ..opts()
+    });
+    let raw = faces(ImportOptions {
+        heal: false,
+        ..opts()
+    });
+    for (o, c) in on.iter().zip([green, None]) {
+        let close = match (o.1, c) {
+            (Some(a), Some(b)) => a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        assert!(close, "{}: colour {:?}", o.0, o.1);
+    }
+    let names = |v: &[(String, Option<[f32; 3]>, usize, usize)]| -> Vec<(String, usize, usize)> {
+        v.iter().map(|b| (b.0.clone(), b.2, b.3)).collect()
+    };
+    let s = |n: &str| n.to_string();
+    assert_eq!(names(&on), [(s("Arm"), 6, 5), (s("Split rod"), 3, 3)]);
+    assert_eq!(names(&off), [(s("Arm"), 11, 0), (s("Split rod"), 6, 0)]);
+    assert_eq!(names(&raw), names(&off));
+    assert_eq!(
+        on.iter().map(|b| b.1).collect::<Vec<_>>(),
+        off.iter().map(|b| b.1).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn brep_input_and_units() {
     let dir = tempfile::tempdir().unwrap();

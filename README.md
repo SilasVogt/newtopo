@@ -51,7 +51,7 @@ Windows uses `scripts\build-occt.ps1`; details in [`docs/INSTALL.md`](docs/INSTA
 ## Headless CLI
 
 ```sh
-newtopo-cli info model.step                          # bodies, faces, surface types, layers
+newtopo-cli info model.step [--no-merge-faces]       # bodies, faces, surface types, layers
 newtopo-cli run script.json -o out.ntopo             # apply a JSON op script
 newtopo-cli validate out.ntopo                       # invariants + stats, non-zero exit on failure
 newtopo-cli export out.ntopo --format fbx -o out.fbx [--triangulate] [--up y]

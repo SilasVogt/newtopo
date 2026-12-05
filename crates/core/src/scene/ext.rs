@@ -461,10 +461,10 @@ impl Scene {
             }
         };
         let old_ctx = &self.bodies[&old].ctx;
-        // Face matching by congruence (identity transform preferred).
+        // Replace keeps correspondence in body-local coordinates; a per-face
+        // transform search could rebind merged/split faces to unrelated ones.
         let mut report = ReplaceReport::default();
-        let src: Vec<FaceId> = old_ctx.topo.face_ids().collect();
-        let (map, unmatched) = link::match_bodies(old_ctx, &src, &ctx, &[DAffine3::IDENTITY]);
+        let (map, unmatched) = link::match_bodies_in_place(old_ctx, &ctx);
         report.matched = map.len();
         report.unmatched = unmatched;
         let mut doc = (*self.doc).clone();

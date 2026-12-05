@@ -3,7 +3,8 @@
 //! OWNER: occt. Signatures are a contract used by the app and CLI.
 //!
 //! Protocol (own design):
-//! * `newtopo-import <input> --out-dir <dir> [--no-heal] [--sewing-tol x] [--units mm]`
+//! * `newtopo-import <input> --out-dir <dir> [--no-heal] [--no-merge-faces]
+//!   [--sewing-tol x] [--units mm]`
 //! * stdout: lines `progress <0..1> <message>`.
 //! * stderr: free text; lines starting with `warning: ` are surfaced as
 //!   [`ImportedFile::warnings`], everything else is shown on failure.
@@ -22,6 +23,9 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImportOptions {
     pub heal: bool,
+    /// Join neighbouring faces on the same surface (part of healing; off
+    /// when `heal` is off).
+    pub merge_faces: bool,
     /// Sewing tolerance in model units.
     pub sewing_tolerance: f64,
     /// Target units ("mm", "cm", "m", "in"); the helper converts.
@@ -35,6 +39,7 @@ impl Default for ImportOptions {
     fn default() -> Self {
         ImportOptions {
             heal: true,
+            merge_faces: true,
             sewing_tolerance: 1e-3,
             units: "mm".into(),
             timeout: Duration::from_secs(300),
@@ -224,6 +229,9 @@ pub fn run_import(
         .stderr(Stdio::piped());
     if !opts.heal {
         cmd.arg("--no-heal");
+    }
+    if !opts.merge_faces {
+        cmd.arg("--no-merge-faces");
     }
     let mut child = cmd
         .spawn()

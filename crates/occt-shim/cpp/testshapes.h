@@ -14,7 +14,7 @@ uint32_t ts_torus(Store &s, double major, double minor);
 uint32_t ts_transform(Store &s, uint32_t body, rust::Slice<const double> m);
 uint32_t ts_fillet(Store &s, uint32_t body, rust::Slice<const uint32_t> edges, double r);
 uint32_t ts_chamfer(Store &s, uint32_t body, rust::Slice<const uint32_t> edges, double d);
-uint32_t ts_boolean(Store &s, uint8_t op, uint32_t a, rust::Slice<const uint32_t> tools);
+uint32_t ts_boolean(Store &s, uint8_t op, uint32_t a, rust::Slice<const uint32_t> tools, bool simplify);
 uint32_t ts_revolve(Store &s, rust::Slice<const double> profile, int32_t spline_from, int32_t spline_to);
 uint32_t ts_prism(Store &s, rust::Slice<const double> polygon, double height);
 void ts_write_brep_text(Store &s, uint32_t body, rust::Str path);

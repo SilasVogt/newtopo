@@ -14,6 +14,10 @@ pub struct LoadArgs {
     /// Skip healing on CAD import.
     #[arg(long)]
     pub no_heal: bool,
+    /// Keep neighbouring faces that lie on the same surface apart on CAD
+    /// import.
+    #[arg(long)]
+    pub no_merge_faces: bool,
 }
 
 pub fn is_scene(path: &Path) -> bool {
@@ -30,6 +34,7 @@ pub fn load(path: &Path, args: &LoadArgs) -> Result<Scene> {
     }
     let opts = ImportOptions {
         heal: !args.no_heal,
+        merge_faces: !args.no_merge_faces,
         helper: args.helper.clone(),
         ..Default::default()
     };
