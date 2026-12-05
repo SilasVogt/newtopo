@@ -316,7 +316,8 @@ MergeOutcome merge_same_surface(const TopoDS_Shape &in) {
     }
     double a0 = area_of(src), a1 = area_of(dst);
     double v0 = solid_volume(in), v1 = solid_volume(r.out);
-    if (std::abs(a1 - a0) > 1e-6 * std::abs(a0) || std::abs(v1 - v0) > 1e-6 * std::abs(v0)) {
+    if (!std::isfinite(a0) || !std::isfinite(a1) || !std::isfinite(v0) || !std::isfinite(v1) ||
+        std::abs(a1 - a0) > 1e-6 * std::abs(a0) || std::abs(v1 - v0) > 1e-6 * std::abs(v0)) {
       std::ostringstream why;
       why.precision(12);
       why << "the merged faces' area changed from " << a0 << " to " << a1 << ", the volume from " << v0

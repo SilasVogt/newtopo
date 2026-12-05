@@ -333,6 +333,32 @@ pub fn match_bodies(
     (map, unmatched)
 }
 
+/// Replace correspondence in body-local coordinates. Assembly placement is
+/// stored separately, so only identity is allowed: an independent face
+/// transform could move a merged/split face onto an unrelated congruent one.
+pub(crate) fn match_bodies_in_place(ca: &BodyCtx, cb: &BodyCtx) -> (FaceMap, Vec<FaceId>) {
+    let sb: Vec<FaceSample> = cb.topo.face_ids().map(|f| face_sample(cb, f)).collect();
+    let mut map = FaceMap::new();
+    let mut taken = vec![false; sb.len()];
+    let mut unmatched = Vec::new();
+    let size = ca.size.max(cb.size);
+    for fa in ca.topo.face_ids() {
+        let a = face_sample(ca, fa);
+        let found = cb.topo.face_ids().find(|fb| {
+            !taken[fb.idx()]
+                && similar(&a, &sb[fb.idx()], size)
+                && verify(ca, &a, cb, *fb, &sb[fb.idx()], &DAffine3::IDENTITY)
+        });
+        if let Some(fb) = found {
+            taken[fb.idx()] = true;
+            map.insert(fa, (fb, DAffine3::IDENTITY));
+        } else {
+            unmatched.push(fa);
+        }
+    }
+    (map, unmatched)
+}
+
 /// Link sets of a body: groups of congruent faces, with transforms from
 /// the group's first face to each member.
 #[derive(Clone, Debug, Default)]

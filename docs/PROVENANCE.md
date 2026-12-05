@@ -22,6 +22,7 @@ Where each non-trivial algorithm came from (SPEC §0 rule 4): public papers, ope
 | Snapping pcurve ends that share a CAD vertex (per-vertex proximity clusters, mean position) | Own design |
 | Sliver test for the 3D orientation check (Newell normal vs perimeter²) | Newell's method; threshold own design |
 | Preview transactions (snapshot document + undo/redo, commit as one step) | Own design on the existing snapshot undo (SPEC §4.7) |
+| Replace face correspondence | Own design from SPEC §8.1: intrinsic congruence and sampled surface/boundary checks at the same body-local placement, with no independent per-face transform search |
 | Background computations: work on a forked scene, cooperative cancel by unwinding with a marker payload (`core::cancel`), drop the fork on cancel | Own design (uses only `std::panic::resume_unwind` / `catch_unwind` as documented in the Rust standard library) |
 
 

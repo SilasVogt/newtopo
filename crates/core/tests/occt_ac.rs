@@ -878,3 +878,119 @@ fn occt_replace_unmerged_with_merged() {
     assert!(rep.unmatched.contains(&quarter), "{rep:?}");
     assert_valid(&mut s, new, "replaced with merged");
 }
+
+/// Equal square faces make per-face congruence ambiguous: a merged side
+/// must not donate its Grid to an unchanged end, in either Replace direction.
+#[test]
+fn occt_replace_merged_cube_faces_do_not_rebind_grid() {
+    use glam::{DMat4, DVec3};
+    use newtopo_kernel::CadKernel;
+    use newtopo_testmodels::{Builder, Nodes, RefModel, node};
+
+    fn cubes(b: &mut Builder) -> anyhow::Result<Nodes> {
+        let a = b.boxed(DVec3::ZERO, DVec3::splat(10.0))?;
+        let c = b.boxed(DVec3::new(10.0, 0.0, 0.0), DVec3::splat(10.0))?;
+        let joined = b.fuse_split(a, &[c])?;
+        Ok(vec![node(
+            "Joined cubes",
+            -1,
+            joined as i32,
+            "",
+            None,
+            DMat4::IDENTITY,
+        )])
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cubes.step");
+    newtopo_testmodels::write_model(
+        &RefModel {
+            name: "cubes",
+            build: cubes,
+        },
+        &path,
+    )
+    .unwrap();
+    for source_merged in [false, true] {
+        let k = Arc::new(OcctKernel::new());
+        let mut s = Scene::new(k.clone());
+        let mut imports = Vec::new();
+        for merge_faces in [source_merged, !source_merged] {
+            let file = k.import_file(&path, CadFormat::Step, 0.001).unwrap();
+            let nb = file.bodies.into_iter().next().unwrap();
+            let heal = k
+                .heal(
+                    nb.body,
+                    HealSettings {
+                        merge_faces,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                k.topology(nb.body).unwrap().faces.len(),
+                if merge_faces { 6 } else { 10 }
+            );
+            imports.push((nb, heal));
+        }
+        let (old, heal) = imports.remove(0);
+        let old = s.add_kernel_body(old.body, old.attrs, heal, None).unwrap();
+        let faces: Vec<_> = s.ctx(old).unwrap().topo.face_ids().collect();
+        for face in &faces {
+            s.apply(Op::Grid {
+                patches: PatchSel {
+                    body: Some(old),
+                    faces: vec![face.0],
+                    ..Default::default()
+                },
+                u: 2,
+                v: 1,
+                start_on_seam: false,
+                spacing: Spacing::ArcLength,
+            })
+            .unwrap();
+        }
+        let (nb, heal) = imports.remove(0);
+        let brep = k.save_brep(nb.body).unwrap();
+        k.unload(nb.body);
+        let rep = s
+            .replace_body_with_report(old, &brep, nb.attrs, heal)
+            .unwrap();
+        assert_eq!(
+            (rep.rules_kept, rep.rules_dropped),
+            (2, faces.len() - 2),
+            "source merged={source_merged}: {rep:?}"
+        );
+        assert_eq!(rep.matched, 2, "{rep:?}");
+        if !source_merged {
+            // The reviewer's old side face 1 must not match new end face 2.
+            assert!(
+                rep.unmatched.contains(&FaceId(1)),
+                "merged side face 1 must not match an end: {rep:?}"
+            );
+        }
+        let new = rep.new_body.unwrap();
+        let topo = &s.ctx(new).unwrap().topo;
+        let ends: BTreeSet<_> = topo
+            .face_ids()
+            .filter(|f| {
+                topo.face(*f)
+                    .surface
+                    .axis_dir
+                    .is_some_and(|d| d.x.abs() > 0.99)
+            })
+            .map(|f| PatchId::whole(new, f))
+            .collect();
+        let kept: BTreeSet<_> = s
+            .doc()
+            .rules
+            .iter()
+            .map(|r| match &r.rule {
+                Rule::Grid { patch, .. } => *patch,
+                r => panic!("expected Grid, got {r:?}"),
+            })
+            .collect();
+        assert_eq!(kept, ends, "only the unchanged x ends keep their rules");
+        assert_valid(&mut s, new, "replaced adjacent cubes");
+    }
+}

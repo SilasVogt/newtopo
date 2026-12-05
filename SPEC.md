@@ -250,9 +250,9 @@ evaluated output mesh. The output mesh is a cache, never the source of truth.
   other vertex stays, so a circle the file writes as two arcs is kept as it
   is. The shape does not change: a merged face that fails `BRepCheck` or
   does not mesh is undone (its source faces stay as they were), and if the
-  merged faces' area or the solids' volume changes by more than 1e-6
-  (relative), nothing is merged. Two half cylinders become one closed
-  cylinder with a seam (§4.1 seams). The heal report says "same-surface
+  merged faces' area or the solids' volume is non-finite or changes by more
+  than 1e-6 (relative), nothing is merged. Two half cylinders become one
+  closed cylinder with a seam (§4.1 seams). The heal report says "same-surface
   merge: N faces merged into M" and keeps the count (`faces_merged`), so
   merged faces are not mistaken for missing ones.
 - Objects keep their CAD name, layer, colour and assembly transform.
@@ -1210,10 +1210,13 @@ Properties:
   still match). Search box, multi-select, select all / none.
 - Import options (remembered): healing on/off, sewing tolerance, merge
   faces on the same surface (§4.1, default on), units. They apply to new
-  imports only. **Replace** matches faces by congruence, so when the new
-  version's faces were merged and the old ones were not (or the other way
-  round), rules on faces that were joined or split find no match and are
-  dropped and counted in the report; rules on unchanged faces carry over.
+  imports only. **Replace** matches congruent faces at the same position in
+  body-local coordinates (assembly placement is separate), using one identity
+  transform for the whole body, without per-face rotations or translations.
+  When the new version's faces were merged and the old ones were not (or
+  the other way round), rules on faces that were joined or split find no
+  match and are dropped and counted in the report; rules on unchanged faces
+  carry over.
 - Runs in the import helper process (§3.4) with a progress bar; UI stays
   responsive.
 - Post-import report: bodies, faces, fixes applied, faces that failed. If
