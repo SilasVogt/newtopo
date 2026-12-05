@@ -17,7 +17,7 @@ areas around holes stay large polygons, or become quads and triangles when
 auto-fill is on, because more edges there would only cost geometry. It is
 not built for all-quad, subdivision-ready topology and does not aim for it.
 
-**Status: early access (v0.2).** The product and engineering spec is
+**Status: early access (v0.3).** The product and engineering spec is
 [`SPEC.md`](SPEC.md). What's done and what's still open is tracked in
 [`docs/STATUS.md`](docs/STATUS.md).
 
