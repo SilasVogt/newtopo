@@ -20,6 +20,18 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
+  site:
+    name: site release metadata
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node --check site/main.js
+      - run: node --check tools/site-release.cjs
+      - run: node --test tools/site-release.test.cjs
+
   fmt:
     name: rustfmt
     runs-on: ubuntu-24.04

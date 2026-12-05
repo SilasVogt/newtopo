@@ -7,29 +7,63 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "tools/site-release.cjs"
       - ".github/workflows/pages.yml"
+  release:
+    types: [released]
   workflow_dispatch:
 
-# Least privilege: read the repo, write Pages, and mint the OIDC token deploy-pages needs.
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-# One deployment at a time; let an in-progress deployment finish rather than cancelling it.
-concurrency:
-  group: pages
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  deploy:
+  dispatch:
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # Release runs use a tag ref, which the github-pages environment rejects.
+      # workflow_dispatch can start a run with GITHUB_TOKEN, unlike release events.
+      - name: Dispatch Pages from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run pages.yml --ref main
+
+  deploy:
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    # One deployment at a time; let an in-progress deployment finish.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Check out
         uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Fill published release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release_json="$RUNNER_TEMP/site-release.json"
+          if ! gh api repos/SilasVogt/newtopo/releases/latest > "$release_json"; then
+            echo "::warning::Release lookup failed; keeping static release-page fallbacks."
+            echo 'null' > "$release_json"
+          fi
+          node tools/site-release.cjs site/index.html "$release_json"
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

@@ -52,6 +52,14 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+For website changes, CI also runs the dependency-free Node.js checks:
+
+```sh
+node --check site/main.js
+node --check tools/site-release.cjs
+node --test tools/site-release.test.cjs
+```
+
 - **Tests.** A bug fix comes with a test that fails without the fix. A new
   tool or op comes with tests of its own. The mesh tools and the document
   engine have property tests; run more cases locally with
@@ -68,6 +76,39 @@ cargo test --workspace --locked
   fix, show a mockup in an issue first.
 - **One topic per pull request**, with a description of what changed, how it
   was tested, and what was not tested.
+
+## Releasing
+
+1. Bump `workspace.package.version` in `Cargo.toml`, refresh the workspace
+   entries in `Cargo.lock` and the export snapshots, and update the status
+   notes in `README.md` and `docs/STATUS.md` as needed. The website needs no
+   version or download-link bump: Pages fills static HTML from the latest
+   published stable GitHub release at deployment time
+   ([site/README.md](site/README.md)).
+2. After the release PR passes CI and is merged, push the matching `vX.Y.Z`
+   tag. `.github/workflows/release.yml` builds and smoke-tests the packages,
+   then attaches them and `SHA256SUMS.txt` to a **draft** release.
+3. Review the packages and release notes, then publish through GitHub's UI
+   or `gh release edit vX.Y.Z --draft=false --repo SilasVogt/newtopo` with a
+   user's token. This triggers `pages.yml` via `release: released`, which covers
+   stable publication and promotion of a prerelease to stable. Publishing a
+   prerelease does not trigger it. The release-only job has no environment and
+   only `actions: write`; it dispatches `pages.yml` on `main`. Only push and
+   workflow_dispatch runs on `main` can deploy, satisfying the `github-pages`
+   environment's branch policy without changing repository settings.
+4. Publishing with `GITHUB_TOKEN` does not trigger the release workflow event.
+   The draft-creation workflow uses that token only to create the draft.
+   GitHub explicitly allows `workflow_dispatch` from `GITHUB_TOKEN`, so the
+   release job can dispatch the deployment. If publication used `GITHUB_TOKEN`,
+   or the release tag predates the trigger change, run
+   `gh workflow run pages.yml --ref main --repo SilasVogt/newtopo` explicitly.
+   Merge workflow changes before tagging. See GitHub's
+   [release activity definitions](https://docs.github.com/en/webhooks/webhook-events-and-payloads#release)
+   and [workflow trigger token rules](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow#triggering-a-workflow-from-a-workflow).
+
+Pages fills the latest stable version and package links into static HTML;
+visitors make no release-data request. Lookup failures and missing assets log
+warnings and retain release-page fallback links.
 
 ## Rules that are not negotiable
 
