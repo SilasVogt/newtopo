@@ -87,7 +87,7 @@
           <img src="assets/screens/app-slice.webp" width="1800" height="1125" loading="lazy"
              alt="The newtopo app: a filleted box with ten Slice planes drawn across its faces and fillets, the outliner on the left and the Slice panel and output-mesh statistics on the right.">
         </picture>
-        <figcaption>The v0.1 app: a Slice rule with 10 planes on a filleted box. Every line sits on the exact CAD surface.</figcaption>
+        <figcaption>A Slice rule with 10 planes on a filleted box. Every line sits on the exact CAD surface.</figcaption>
       </figure>
     </section>
 
@@ -338,28 +338,34 @@
     <section class="download wrap" id="download" aria-labelledby="download-title">
       <div class="download__head">
         <h2 id="download-title">Download the early access build.</h2>
-        <p>Version 0.3 is free and open source under the MIT licence. Expect rough edges, and expect your OS to ask before it runs an unsigned app.</p>
+        <p><span data-release-version>The latest build</span> is free and open source under the MIT licence. Expect rough edges, and expect your OS to ask before it runs an unsigned app.</p>
       </div>
       <div class="os">
         <p class="os__handheld" hidden>newtopo is a desktop app for Windows, macOS and Linux. Open this page on your computer to download it.</p>
-        <a class="os__card" data-os="windows" href="https://github.com/SilasVogt/newtopo/releases/latest">
+        <a class="os__card" data-os="windows" data-release-asset="windows-installer" href="https://github.com/SilasVogt/newtopo/releases/latest">
           <span class="os__name">Windows</span>
           <span class="os__detail">Installer for Windows 10 and 11, x64</span>
           <span class="os__go">Download for Windows <span aria-hidden="true">&rarr;</span></span>
           <span class="os__mine">Your system</span>
         </a>
-        <a class="os__card" data-os="mac" href="https://github.com/SilasVogt/newtopo/releases/latest">
+        <a class="os__card" data-os="mac" data-release-asset="mac-dmg" href="https://github.com/SilasVogt/newtopo/releases/latest">
           <span class="os__name">macOS</span>
           <span class="os__detail"><code>.dmg</code> for Apple silicon. Best effort during early access.</span>
           <span class="os__go">Download for macOS <span aria-hidden="true">&rarr;</span></span>
           <span class="os__mine">Your system</span>
         </a>
-        <a class="os__card" data-os="linux" href="https://github.com/SilasVogt/newtopo/releases/latest">
+        <a class="os__card" data-os="linux" data-release-asset="linux-appimage" href="https://github.com/SilasVogt/newtopo/releases/latest">
           <span class="os__name">Linux</span>
           <span class="os__detail">x86-64 as AppImage, <code>.deb</code> or <code>.tar.gz</code>. Wayland and X11.</span>
           <span class="os__go">Download for Linux <span aria-hidden="true">&rarr;</span></span>
           <span class="os__mine">Your system</span>
         </a>
+      </div>
+      <div class="download__formats">
+        <span>Other formats:</span>
+        <a class="all-releases" data-release-asset="windows-zip" href="https://github.com/SilasVogt/newtopo/releases/latest">Windows portable zip</a>
+        <a class="all-releases" data-release-asset="linux-deb" href="https://github.com/SilasVogt/newtopo/releases/latest">Linux .deb</a>
+        <a class="all-releases" data-release-asset="linux-tar" href="https://github.com/SilasVogt/newtopo/releases/latest">Linux .tar.gz</a>
       </div>
       <div class="download__foot">
         <a class="src-link" href="https://github.com/SilasVogt/newtopo">

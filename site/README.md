@@ -30,11 +30,38 @@ Any static server works. Check both colour schemes (the page and the art follow
 | Tools | `#tools` | Bento of Connect, Surface Grid, Slice, Iso, Cut, clean-up, Link and Symmetry |
 | Export | `#export` | FBX, OBJ, glTF and the Blender bridge |
 | CLI | `#cli` | `newtopo-cli` commands |
-| Download | `#download` | One card per OS (all link to the latest release), source link, system requirements |
+| Download | `#download` | One card per OS, alternate package formats, source link, system requirements |
 
 `main.js` is progressive enhancement only: slider, the sticky loop stage, OS
-detection for the download cards, the torus demo and the bridge animation.
+detection for the download cards, published-release metadata, the torus demo
+and the bridge animation.
 Without JavaScript every section still reads correctly.
+
+## Release version and downloads
+
+Do not bump the website during a release. On each page load, `main.js` reads
+`https://api.github.com/repos/SilasVogt/newtopo/releases/latest`, which excludes
+drafts and prereleases, and uses its `vMAJOR.MINOR.PATCH` tag for the version
+label. It matches uploaded assets by version and filename suffix: Windows
+`-windows-x64-setup.exe` / `-windows-x64.zip`, macOS `-macos-arm64.dmg`, Linux
+`-linux-x86_64.AppImage` / `-linux-amd64.deb` / `-linux-x86_64.tar.gz`.
+The cards link to the installer, DMG and AppImage; alternate formats have
+their own links. Update these patterns if packaging names or architectures change.
+
+The static HTML has no version number and every package link points to
+`https://github.com/SilasVogt/newtopo/releases/latest`. That fallback stays
+usable without JavaScript, offline from the API, or on API errors / rate limits.
+Missing assets keep their individual fallback links. The lookup sends no
+credentials or referrer and adds no dependencies or build step. Keeping it at
+runtime means publishing a release does not require redeploying Pages, and a
+release build or draft cannot advertise unpublished downloads.
+
+Run the dependency-free release/fallback regression checks with Node.js:
+
+```sh
+node --check site/main.js
+node --test tools/site-release.test.cjs
+```
 
 ## Swapping in real screenshots
 

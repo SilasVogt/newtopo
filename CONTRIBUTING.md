@@ -69,6 +69,21 @@ cargo test --workspace --locked
 - **One topic per pull request**, with a description of what changed, how it
   was tested, and what was not tested.
 
+## Releasing
+
+1. Bump `workspace.package.version` in `Cargo.toml`, refresh the workspace
+   entries in `Cargo.lock` and the export snapshots, and update the status
+   notes in `README.md` and `docs/STATUS.md` as needed. The website needs no
+   version or download-link bump: it reads the latest published stable
+   GitHub release ([site/README.md](site/README.md)).
+2. After the release PR passes CI and is merged, push the matching `vX.Y.Z`
+   tag. `.github/workflows/release.yml` builds and smoke-tests the packages,
+   then attaches them and `SHA256SUMS.txt` to a **draft** release.
+3. Review the packages and release notes, then publish the release. Mark
+   preview builds as prereleases. The site keeps the previous published
+   stable release during the build and draft review; the next page load
+   picks up the published release without a Pages deployment.
+
 ## Rules that are not negotiable
 
 ### Clean room and licences
