@@ -445,7 +445,10 @@ pub enum Edit {
 ### 4.6 Evaluation pipeline
 1. Patches from faces + split lines.
 2. Each rule generates lines as UV polylines per face (exact iso lines, plane
-   sections, sampled geodesic-in-UV for cut segments).
+   sections, sampled geodesic-in-UV for cut segments). Refine clipped CAD-edge
+   crossings against the exact edge. Skip refinement for coincidence only
+   when both the event and the probe are already on the line within geometric
+   tolerance; a small residual slope alone is not coincidence.
 3. Per patch, build a planar **arrangement** in UV of patch boundary + lines,
    with exact/robust predicates, in the seam-cut domain. Then, as one global
    pass over all patches (these steps cross patch boundaries): dissolve seam
