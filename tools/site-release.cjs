@@ -2,6 +2,10 @@
 // Usage: node tools/site-release.cjs <index.html> <GitHub release JSON file>
 const { readFileSync, writeFileSync } = require("node:fs");
 
+const fallbackUrl = "https://github.com/SilasVogt/newtopo/releases/latest";
+const versionPattern = /(<span\b[^>]*\bdata-release-version>)[^<]*(<\/span>)/g;
+const assetPattern = /(<a\b[^>]*\bdata-release-asset="([^"]+)"[^>]*\bhref=")[^"]*(")/g;
+
 const assetSuffixes = {
   "windows-installer": "windows-x64-setup.exe",
   "windows-zip": "windows-x64.zip",
@@ -17,6 +21,10 @@ function escapeHtml(value) {
 }
 
 function renderRelease(html, release, warn = console.warn) {
+  // Rendering may receive HTML filled by an earlier run; never retain its metadata.
+  html = html.replace(versionPattern, (_, start, end) => `${start}The latest build${end}`)
+    .replace(assetPattern, (_, start, format, end) => `${start}${fallbackUrl}${end}`);
+
   if (!release || release.draft !== false || release.prerelease !== false ||
       typeof release.tag_name !== "string" || !/^v\d+\.\d+\.\d+$/.test(release.tag_name) ||
       !Array.isArray(release.assets)) {
@@ -25,7 +33,7 @@ function renderRelease(html, release, warn = console.warn) {
   }
 
   const version = release.tag_name.slice(1);
-  const urls = {};
+  const urls = Object.create(null);
   for (const [format, suffix] of Object.entries(assetSuffixes)) {
     const name = `newtopo-${version}-${suffix}`;
     const url = `https://github.com/SilasVogt/newtopo/releases/download/${release.tag_name}/${name}`;
@@ -35,10 +43,10 @@ function renderRelease(html, release, warn = console.warn) {
     else warn(`Warning: missing or invalid ${name}; keeping its release-page fallback.`);
   }
 
-  return html.replace(/(<span\b[^>]*\bdata-release-version>)[^<]*(<\/span>)/g,
+  return html.replace(versionPattern,
     (_, start, end) => `${start}${escapeHtml(`Version ${version}`)}${end}`)
-    .replace(/(<a\b[^>]*\bdata-release-asset="([^"]+)"[^>]*\bhref=")[^"]*(")/g,
-      (original, start, format, end) => urls[format]
+    .replace(assetPattern,
+      (original, start, format, end) => Object.hasOwn(urls, format)
         ? `${start}${escapeHtml(urls[format])}${end}` : original);
 }
 

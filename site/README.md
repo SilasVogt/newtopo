@@ -3,8 +3,9 @@
 A single static page: `index.html`, `styles.css`, `main.js` and `assets/`.
 There is no framework or dependency install. It is deployed to GitHub Pages by
 `.github/workflows/pages.yml` on every push to `main` that touches `site/`
-or `tools/site-release.cjs`, when a release is published, or by running the
-workflow by hand. Deployment fills release metadata into the static HTML.
+or `tools/site-release.cjs`, when a stable release is published or a prerelease
+is promoted to stable, or by running the workflow by hand on `main`.
+Deployment fills release metadata into the static HTML.
 The page lives under a project subpath
 (`https://silasvogt.github.io/newtopo/`), so keep every URL relative.
 
@@ -42,9 +43,9 @@ Without JavaScript every section still reads correctly.
 ## Release version and downloads
 
 Do not bump the website during a release. Before uploading the Pages artifact,
-the workflow checks out `main` (including on release events, whose ref is a
-tag) and runs `gh api repos/SilasVogt/newtopo/releases/latest` with its read-only
-`GITHUB_TOKEN`. GitHub's latest endpoint excludes drafts and prereleases.
+the deploy job checks out `main` and runs
+`gh api repos/SilasVogt/newtopo/releases/latest` with its `GITHUB_TOKEN`
+(`contents: read`). GitHub's latest endpoint excludes drafts and prereleases.
 `tools/site-release.cjs` validates the JSON and writes the `vMAJOR.MINOR.PATCH`
 tag's version and six asset URLs into `site/index.html` for that deployment.
 The browser makes no release-data request and the generated HTML works without
@@ -64,19 +65,37 @@ The committed HTML has no version number and every package link points to
 in the deployed HTML if the lookup fails, returns malformed data, or finds no
 supported stable release. Missing or invalid assets retain their individual
 fallbacks while other packages and the version label update. These cases log
-warnings and do not fail deployment. Generated HTML is never committed.
+warnings and do not fail deployment. Each render resets the version and every
+asset link to their fallbacks before filling, so rerunning on generated HTML
+cannot retain stale release metadata. Generated HTML is never committed.
 
 `release.yml` creates a **draft** with `GITHUB_TOKEN`; that does not update the
 site. Publish the reviewed draft through GitHub's UI or with
 `gh release edit vX.Y.Z --draft=false --repo SilasVogt/newtopo` using a user's
-token. This emits `release: published` and triggers Pages. GitHub suppresses
-workflow triggers from `GITHUB_TOKEN`, so do not use that token for publication;
-if needed, manually dispatch Pages after publishing. A published prerelease also
-triggers deployment, but the latest stable release remains on the page.
-See GitHub's [release event documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)
+token. `release: released` fires when a stable release is published or a
+prerelease is promoted to stable. Publishing a prerelease does not fire it.
+
+Release events run on tag refs, which the repository's `github-pages`
+environment rejects because it permits only the `main` branch. A separate
+release-only job, with no environment and only `actions: write`, runs
+`gh workflow run pages.yml --ref main`. The dispatched run deploys from `main`
+with `contents: read`, `pages: write` and `id-token: write`. The deploy job only
+accepts push or workflow_dispatch runs whose ref is `refs/heads/main`.
+No environment policy changes are needed.
+
+GitHub suppresses release-triggered workflows when publication uses
+`GITHUB_TOKEN`, but explicitly allows `workflow_dispatch` events from that
+token to start workflows. If publication used `GITHUB_TOKEN`, or the release
+tag predates the trigger change, dispatch Pages explicitly:
+
+```sh
+gh workflow run pages.yml --ref main --repo SilasVogt/newtopo
+```
+
+Merge the trigger change before tagging the next release. See GitHub's
+[release activity definitions](https://docs.github.com/en/webhooks/webhook-events-and-payloads#release),
+[release event refs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)
 and [workflow trigger token rules](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow#triggering-a-workflow-from-a-workflow).
-The trigger change must be merged before the next release is tagged; use a
-manual Pages run for an existing tag that predates it.
 
 To inspect generated HTML locally without changing the committed fallback:
 

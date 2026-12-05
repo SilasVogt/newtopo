@@ -61,6 +61,43 @@ test("published stable release fills the label and all six static package links"
   assert.deepEqual(warnings, []);
 });
 
+test("rendering the same release twice is idempotent", () => {
+  const first = render(release).output;
+  assert.equal(renderRelease(first, release), first);
+});
+
+test("rendering a different release resets a missing asset instead of retaining a stale URL", () => {
+  const next = {
+    ...release, tag_name: "v9.8.8",
+    assets: release.assets.slice(0, -1).map((asset) => ({
+      ...asset, name: asset.name.replaceAll("9.8.7", "9.8.8"),
+      browser_download_url: asset.browser_download_url.replaceAll("9.8.7", "9.8.8"),
+    })),
+  };
+  const warnings = [];
+  const output = renderRelease(render(release).output, next, (warning) => warnings.push(warning));
+  assert.equal(output, render(next).output);
+  assert.match(output, /data-release-version>Version 9\.8\.8<\/span>/);
+  assert.deepEqual(links(output), [...next.assets.map((asset) => asset.browser_download_url), fallback]);
+  assert.doesNotMatch(output, /9\.8\.7/);
+  assert.equal(warnings.length, 1);
+});
+
+test("an invalid release resets previously rendered version and asset links", () => {
+  const warnings = [];
+  assertFallback(renderRelease(render(release).output, null, (warning) => warnings.push(warning)));
+  assert.equal(warnings.length, 1);
+});
+
+test("unexpected asset keys including object prototype names keep their fallback", () => {
+  for (const key of ["constructor", "toString", "__proto__", "unknown-format"]) {
+    const input = html.replace('data-release-asset="windows-installer"', `data-release-asset="${key}"`);
+    const output = renderRelease(input, release);
+    assert.equal(links(output)[0], fallback);
+    assert.deepEqual(links(output).slice(1), release.assets.slice(1).map((asset) => asset.browser_download_url));
+  }
+});
+
 test("all package names match exactly, with debug and other-version decoys first", () => {
   const decoys = formats.flatMap((format) => [
     makeAsset(`newtopo-9.8.7-debug-${format}`),
@@ -92,7 +129,8 @@ test("drafts, prereleases and malformed metadata keep the fallback and warn", ()
     { ...release, draft: true }, { ...release, prerelease: true },
     { ...release, draft: undefined }, { ...release, prerelease: "false" },
     { ...release, tag_name: "v9.8.7-rc.1" }, { ...release, tag_name: "unexpected" },
-    { ...release, tag_name: 987 }, { ...release, assets: null },
+    { ...release, tag_name: 987 }, { ...release, tag_name: ["v9.8.7"] },
+    { ...release, assets: null },
     {}, [], null, false, "invalid",
   ]) {
     const { output, warnings } = render(data);

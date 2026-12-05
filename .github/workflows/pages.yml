@@ -10,23 +10,37 @@ on:
       - "tools/site-release.cjs"
       - ".github/workflows/pages.yml"
   release:
-    types: [published]
+    types: [released]
   workflow_dispatch:
 
-# Least privilege: read the repo, write Pages, and mint the OIDC token deploy-pages needs.
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-# One deployment at a time; let an in-progress deployment finish rather than cancelling it.
-concurrency:
-  group: pages
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  deploy:
+  dispatch:
+    if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      # Release runs use a tag ref, which the github-pages environment rejects.
+      # workflow_dispatch can start a run with GITHUB_TOKEN, unlike release events.
+      - name: Dispatch Pages from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run pages.yml --ref main
+
+  deploy:
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    # One deployment at a time; let an in-progress deployment finish.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -34,7 +48,6 @@ jobs:
       - name: Check out
         uses: actions/checkout@v7
         with:
-          # A release event points at its tag; deploy the current site instead.
           ref: main
 
       - uses: actions/setup-node@v6

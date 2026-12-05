@@ -90,14 +90,25 @@ node --test tools/site-release.test.cjs
    then attaches them and `SHA256SUMS.txt` to a **draft** release.
 3. Review the packages and release notes, then publish through GitHub's UI
    or `gh release edit vX.Y.Z --draft=false --repo SilasVogt/newtopo` with a
-   user's token. This triggers `pages.yml` via `release: published`; publishing
-   with `GITHUB_TOKEN` does not trigger other workflows. The workflow's token
-   is only used to create the draft. Mark preview builds as prereleases; the
-   site continues to use the latest stable release. Pages deploys the current
-   site from `main`, and visitors make no release-data request. Lookup failures
-   and missing assets log warnings and retain release-page fallback links.
-   Merge workflow changes before tagging; manually dispatch Pages for an older
-   tag or if publication used `GITHUB_TOKEN`.
+   user's token. This triggers `pages.yml` via `release: released`, which covers
+   stable publication and promotion of a prerelease to stable. Publishing a
+   prerelease does not trigger it. The release-only job has no environment and
+   only `actions: write`; it dispatches `pages.yml` on `main`. Only push and
+   workflow_dispatch runs on `main` can deploy, satisfying the `github-pages`
+   environment's branch policy without changing repository settings.
+4. Publishing with `GITHUB_TOKEN` does not trigger the release workflow event.
+   The draft-creation workflow uses that token only to create the draft.
+   GitHub explicitly allows `workflow_dispatch` from `GITHUB_TOKEN`, so the
+   release job can dispatch the deployment. If publication used `GITHUB_TOKEN`,
+   or the release tag predates the trigger change, run
+   `gh workflow run pages.yml --ref main --repo SilasVogt/newtopo` explicitly.
+   Merge workflow changes before tagging. See GitHub's
+   [release activity definitions](https://docs.github.com/en/webhooks/webhook-events-and-payloads#release)
+   and [workflow trigger token rules](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow#triggering-a-workflow-from-a-workflow).
+
+Pages fills the latest stable version and package links into static HTML;
+visitors make no release-data request. Lookup failures and missing assets log
+warnings and retain release-page fallback links.
 
 ## Rules that are not negotiable
 
