@@ -121,7 +121,8 @@ fn perf_occt_models() {
 /// The paths every edit and every frame go through (performance wave 1):
 /// cold evaluation, one Connect, ten Connect count changes (the wheel), the
 /// Statistics panel's per-frame reads and the view's bend arrows. The model
-/// is `NT_PERF_STEP` (a STEP file) if set, else the `flange` reference model.
+/// is `NT_PERF_STEP` (a STEP file whose largest body has a curved face:
+/// Connect is timed on one) if set, else the `flange` reference model.
 /// Run with `--release -- --ignored --nocapture perf_frame_and_edit_paths`.
 #[test]
 #[ignore = "timing; run with --release -- --ignored --nocapture"]
@@ -162,7 +163,7 @@ fn perf_frame_and_edit_paths() {
         .iter()
         .find(|p| p.bend == Bend::Two)
         .or_else(|| patches.iter().find(|p| p.bend != Bend::Flat))
-        .unwrap()
+        .expect("NT_PERF_STEP: the largest body needs a curved face to time Connect on")
         .face;
     let connect = |a: u32, bb: u32| Op::Connect {
         patches: PatchSel {

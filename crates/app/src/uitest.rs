@@ -4206,7 +4206,8 @@ fn a_component_mode_switch_matches_a_full_rebuild() {
 /// (performance wave 1): a frame with nothing changed (Statistics and
 /// History panels in the default layout), the view rebuild after an op,
 /// and `from_scene` on its own. The model is `NT_PERF_STEP`
-/// (a reference model from `newtopo-testmodels`, or any STEP file). Run with
+/// (a reference model from `newtopo-testmodels`, or any STEP file whose
+/// largest body has a curved face: Connect is timed on one). Run with
 /// `cargo test -p newtopo --release -- --ignored --nocapture perf_frame_paths`.
 #[cfg(feature = "occt")]
 #[test]
@@ -4241,7 +4242,7 @@ fn perf_frame_paths() {
         .patches(b)
         .iter()
         .find(|p| p.bend != newtopo_core::eval::lines::Bend::Flat)
-        .unwrap()
+        .expect("NT_PERF_STEP: the largest body needs a curved face to time Connect on")
         .face;
     let mut h = Harness::new(false);
     h.app.st.doc.set_scene(scene, None);
