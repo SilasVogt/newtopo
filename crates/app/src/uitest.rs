@@ -2986,11 +2986,16 @@ struct HeldKernel {
     inner: newtopo_kernel::mock::MockKernel,
     held: std::sync::atomic::AtomicBool,
     outside: std::sync::atomic::AtomicUsize,
+    /// The next call panics (an engine failure the UI catches).
+    fail_once: std::sync::atomic::AtomicBool,
 }
 
 impl HeldKernel {
     fn note(&self) {
         use std::sync::atomic::Ordering;
+        if self.fail_once.swap(false, Ordering::Relaxed) {
+            panic!("injected kernel failure");
+        }
         if self.held.load(Ordering::Relaxed) && std::thread::current().name() != Some("compute") {
             self.outside.fetch_add(1, Ordering::Relaxed);
         }
@@ -3095,6 +3100,7 @@ fn panels_do_not_evaluate_while_a_computation_holds_the_kernel() {
         inner: newtopo_kernel::mock::MockKernel::new(),
         held: Default::default(),
         outside: Default::default(),
+        fail_once: Default::default(),
     });
     let (mut h, b) = mesh_harness_on(false, k.clone());
     h.frames(2);
@@ -3496,6 +3502,7 @@ fn an_iso_worker_holds_the_kernel_for_the_ui_thread() {
         inner: newtopo_kernel::mock::MockKernel::new(),
         held: Default::default(),
         outside: Default::default(),
+        fail_once: Default::default(),
     });
     let (mut h, _) = mesh_harness_on(false, k.clone());
     h.app.st.activate_tool(Tool::Iso);
@@ -4294,5 +4301,76 @@ fn perf_frame_paths() {
         r(&edit),
         r(&rebuild),
         ms(from_scene)
+    );
+}
+
+fn failing_kernel_harness() -> (Harness, BodyId, std::sync::Arc<HeldKernel>, Vec<u8>) {
+    let k = std::sync::Arc::new(HeldKernel {
+        inner: newtopo_kernel::mock::MockKernel::new(),
+        held: Default::default(),
+        outside: Default::default(),
+        fail_once: Default::default(),
+    });
+    let (h, b) = mesh_harness_on(false, k.clone());
+    let brep =
+        newtopo_kernel::mock::MockBody::make_box(glam::DVec3::new(1.0, 1.0, 1.0)).to_brep_bytes();
+    (h, b, k, brep)
+}
+
+/// A view built while the engine failed is incomplete, so a component
+/// mode switch builds it again instead of adding the dots in place.
+#[test]
+fn a_view_built_during_an_engine_failure_is_built_again() {
+    use std::sync::atomic::Ordering;
+    let (mut h, _, k, brep) = failing_kernel_harness();
+    h.app.st.mode = Mode::Edge;
+    h.frames(2);
+    // A new body, evaluated first by the view, whose evaluation fails once.
+    let scene = h.app.st.doc.scene.as_mut().unwrap();
+    let nb = scene
+        .add_body(&brep, Default::default(), Default::default())
+        .unwrap();
+    h.app.st.doc.bump();
+    k.fail_once.store(true, Ordering::Relaxed);
+    h.frames(1);
+    assert!(!k.fail_once.load(Ordering::Relaxed), "the failure happened");
+    assert!(
+        !h.app.st.vd.topo.contains_key(&nb),
+        "the view is incomplete"
+    );
+    h.app.st.mode = Mode::Vertex;
+    h.frames(1);
+    let st = &mut h.app.st;
+    let params = st.display_params();
+    let fresh = crate::viewdata::from_scene(st.doc.scene.as_mut().unwrap(), &params);
+    assert!(fresh.topo.contains_key(&nb) && st.vd.topo.contains_key(&nb));
+    assert_eq!(*st.vd.base, *fresh.base, "built again, not patched");
+}
+
+/// The compare view's "before" half, built while the engine failed, is
+/// built again on the next preview step instead of kept for the preview.
+#[test]
+fn a_before_view_built_during_an_engine_failure_is_built_again() {
+    use std::sync::atomic::Ordering;
+    let (mut h, b, k, brep) = failing_kernel_harness();
+    h.frames(2);
+    h.app.st.doc.begin_preview();
+    h.app.st.apply(cache_grid(b, 0, 2));
+    let scene = h.app.st.doc.scene.as_mut().unwrap();
+    let nb2 = scene
+        .add_body(&brep, Default::default(), Default::default())
+        .unwrap();
+    h.app.st.doc.bump();
+    k.fail_once.store(true, Ordering::Relaxed);
+    h.app.st.ensure_before_view();
+    assert!(!k.fail_once.load(Ordering::Relaxed), "the failure happened");
+    let (_, vd, _) = h.app.st.before_vd.as_ref().expect("built");
+    assert!(!vd.topo.contains_key(&nb2), "the before half is incomplete");
+    h.app.st.apply(cache_grid(b, 0, 3));
+    h.app.st.ensure_before_view();
+    let (_, vd, _) = h.app.st.before_vd.as_ref().expect("built");
+    assert!(
+        vd.topo.contains_key(&nb2),
+        "the next preview step builds it again"
     );
 }

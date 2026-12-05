@@ -222,11 +222,18 @@ pub struct AppState {
     pub local: LocalOverrides,
     pub vd: ViewData,
     vd_key: Option<(u64, DisplayParams, bool)>,
+    /// `vd` was built without an engine failure, so it holds every body
+    /// and may be patched in place instead of built again.
+    vd_complete: bool,
     pub vd_rev: u64,
     /// The view of the document before the open preview, for the compare
     /// split: (the document it shows and the display settings it was built
     /// with, data, render revision).
     pub before_vd: Option<((crate::docstate::DocOf, DisplayParams), ViewData, u64)>,
+    /// The document revision `before_vd` was built at. A build the engine
+    /// failed in is reused only at that revision; the next preview step
+    /// tries again.
+    before_vd_at: u64,
     pub overlay: Arc<RenderScene>,
     pub overlay_sig: u64,
     pub overlay_rev: u64,
@@ -337,8 +344,10 @@ impl App {
             local: LocalOverrides::default(),
             vd: ViewData::default(),
             vd_key: None,
+            vd_complete: false,
             vd_rev: newtopo_render::egui_viewport::next_revision(),
             before_vd: None,
+            before_vd_at: 0,
             overlay: Arc::new(RenderScene::default()),
             overlay_sig: 0,
             overlay_rev: newtopo_render::egui_viewport::next_revision(),
@@ -908,7 +917,9 @@ impl AppState {
             return;
         };
         let key = (crate::docstate::DocOf(base), params.clone());
-        if self.before_vd.as_ref().is_some_and(|(k, _, _)| *k == key) {
+        if self.before_vd.as_ref().is_some_and(|(k, vd, _)| {
+            *k == key && (vd.error.is_none() || self.before_vd_at == self.doc.revision)
+        }) {
             return;
         }
         let mesh = params.mesh;
@@ -931,6 +942,7 @@ impl AppState {
         .ok()
         .flatten();
         self.before_vd = vd.map(|v| (key, v, newtopo_render::egui_viewport::next_revision()));
+        self.before_vd_at = self.doc.revision;
     }
 
     pub fn ensure_view_data(&mut self) {
@@ -947,8 +959,10 @@ impl AppState {
             return;
         }
         // Only the vertex dots differ (a component mode switch): the dots are
-        // the view's vertices, so they are added or dropped in place.
-        if let Some((rev, old, demo)) = &self.vd_key
+        // the view's vertices, so they are added or dropped in place. Not
+        // after an engine failure, which left the view incomplete.
+        if self.vd_complete
+            && let Some((rev, old, demo)) = &self.vd_key
             && (*rev, *demo) == (key.0, key.2)
             && (DisplayParams {
                 show_verts: params.show_verts,
@@ -973,6 +987,7 @@ impl AppState {
         } else {
             ViewData::default()
         };
+        self.vd_complete = self.vd.error.is_none();
         if let Some(e) = self.vd.error.take()
             && !self.ui.warned_engine
         {
