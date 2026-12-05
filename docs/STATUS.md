@@ -1,4 +1,4 @@
-# Status (v0.2)
+# Status (v0.3)
 
 What [`SPEC.md`](../SPEC.md) asks for and where the implementation stands.
 ✅ done and tested · 🟡 partial · ❌ not started.
