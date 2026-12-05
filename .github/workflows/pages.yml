@@ -7,7 +7,10 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "tools/site-release.cjs"
       - ".github/workflows/pages.yml"
+  release:
+    types: [published]
   workflow_dispatch:
 
 # Least privilege: read the repo, write Pages, and mint the OIDC token deploy-pages needs.
@@ -30,6 +33,24 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v7
+        with:
+          # A release event points at its tag; deploy the current site instead.
+          ref: main
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Fill published release metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release_json="$RUNNER_TEMP/site-release.json"
+          if ! gh api repos/SilasVogt/newtopo/releases/latest > "$release_json"; then
+            echo "::warning::Release lookup failed; keeping static release-page fallbacks."
+            echo 'null' > "$release_json"
+          fi
+          node tools/site-release.cjs site/index.html "$release_json"
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

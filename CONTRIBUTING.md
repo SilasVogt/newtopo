@@ -52,6 +52,14 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+For website changes, CI also runs the dependency-free Node.js checks:
+
+```sh
+node --check site/main.js
+node --check tools/site-release.cjs
+node --test tools/site-release.test.cjs
+```
+
 - **Tests.** A bug fix comes with a test that fails without the fix. A new
   tool or op comes with tests of its own. The mesh tools and the document
   engine have property tests; run more cases locally with
@@ -74,15 +82,22 @@ cargo test --workspace --locked
 1. Bump `workspace.package.version` in `Cargo.toml`, refresh the workspace
    entries in `Cargo.lock` and the export snapshots, and update the status
    notes in `README.md` and `docs/STATUS.md` as needed. The website needs no
-   version or download-link bump: it reads the latest published stable
-   GitHub release ([site/README.md](site/README.md)).
+   version or download-link bump: Pages fills static HTML from the latest
+   published stable GitHub release at deployment time
+   ([site/README.md](site/README.md)).
 2. After the release PR passes CI and is merged, push the matching `vX.Y.Z`
    tag. `.github/workflows/release.yml` builds and smoke-tests the packages,
    then attaches them and `SHA256SUMS.txt` to a **draft** release.
-3. Review the packages and release notes, then publish the release. Mark
-   preview builds as prereleases. The site keeps the previous published
-   stable release during the build and draft review; the next page load
-   picks up the published release without a Pages deployment.
+3. Review the packages and release notes, then publish through GitHub's UI
+   or `gh release edit vX.Y.Z --draft=false --repo SilasVogt/newtopo` with a
+   user's token. This triggers `pages.yml` via `release: published`; publishing
+   with `GITHUB_TOKEN` does not trigger other workflows. The workflow's token
+   is only used to create the draft. Mark preview builds as prereleases; the
+   site continues to use the latest stable release. Pages deploys the current
+   site from `main`, and visitors make no release-data request. Lookup failures
+   and missing assets log warnings and retain release-page fallback links.
+   Merge workflow changes before tagging; manually dispatch Pages for an older
+   tag or if publication used `GITHUB_TOKEN`.
 
 ## Rules that are not negotiable
 

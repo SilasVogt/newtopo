@@ -57,41 +57,6 @@
     if (card) card.classList.add("is-mine");
   }
 
-  /* ---------------------------------------------------------- latest published release */
-  // GitHub excludes drafts and prereleases from /latest. Until this succeeds,
-  // the HTML keeps a version-free label and working links to the release page.
-  const assetPatterns = {
-    "windows-installer": /-windows-x64-setup\.exe$/,
-    "windows-zip": /-windows-x64\.zip$/,
-    "mac-dmg": /-macos-arm64\.dmg$/,
-    "linux-appimage": /-linux-x86_64\.AppImage$/,
-    "linux-deb": /-linux-amd64\.deb$/,
-    "linux-tar": /-linux-x86_64\.tar\.gz$/,
-  };
-  fetch("https://api.github.com/repos/SilasVogt/newtopo/releases/latest", {
-    headers: { Accept: "application/vnd.github+json" },
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-  }).then((response) => {
-    if (!response.ok) return null;
-    return response.json();
-  }).then((release) => {
-    if (!release || release.draft !== false || release.prerelease !== false ||
-        !/^v\d+\.\d+\.\d+$/.test(release.tag_name) || !Array.isArray(release.assets)) return;
-    const version = release.tag_name.slice(1);
-    const label = document.querySelector("[data-release-version]");
-    if (label) label.textContent = `Version ${version}`;
-    for (const link of document.querySelectorAll("[data-release-asset]")) {
-      const pattern = assetPatterns[link.dataset.releaseAsset];
-      const asset = release.assets.find((a) => a && typeof a.name === "string" &&
-        a.name.startsWith(`newtopo-${version}-`) && pattern && pattern.test(a.name) &&
-        a.state === "uploaded" && a.browser_download_url ===
-          `https://github.com/SilasVogt/newtopo/releases/download/${release.tag_name}/${a.name}`);
-      // Missing packages keep their release-page fallback instead of a guessed URL.
-      if (asset) link.href = asset.browser_download_url;
-    }
-  }).catch(() => { /* Offline, rate-limited or invalid JSON: keep the HTML fallback. */ });
-
   /* ---------------------------------------------------------- bridge: one send animation when it scrolls in */
   const bridge = document.querySelector(".bridge");
   if (bridge && "IntersectionObserver" in window) {

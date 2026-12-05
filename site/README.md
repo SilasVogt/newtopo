@@ -1,9 +1,11 @@
 # newtopo marketing site
 
 A single static page: `index.html`, `styles.css`, `main.js` and `assets/`.
-There is no build step and no framework. It is deployed to GitHub Pages by
+There is no framework or dependency install. It is deployed to GitHub Pages by
 `.github/workflows/pages.yml` on every push to `main` that touches `site/`
-(or by running the workflow by hand). The page lives under a project subpath
+or `tools/site-release.cjs`, when a release is published, or by running the
+workflow by hand. Deployment fills release metadata into the static HTML.
+The page lives under a project subpath
 (`https://silasvogt.github.io/newtopo/`), so keep every URL relative.
 
 One-time repo setup: Settings > Pages > Build and deployment > Source:
@@ -33,33 +35,63 @@ Any static server works. Check both colour schemes (the page and the art follow
 | Download | `#download` | One card per OS, alternate package formats, source link, system requirements |
 
 `main.js` is progressive enhancement only: slider, the sticky loop stage, OS
-detection for the download cards, published-release metadata, the torus demo
+detection for the download cards, the torus demo
 and the bridge animation.
 Without JavaScript every section still reads correctly.
 
 ## Release version and downloads
 
-Do not bump the website during a release. On each page load, `main.js` reads
-`https://api.github.com/repos/SilasVogt/newtopo/releases/latest`, which excludes
-drafts and prereleases, and uses its `vMAJOR.MINOR.PATCH` tag for the version
-label. It matches uploaded assets by version and filename suffix: Windows
-`-windows-x64-setup.exe` / `-windows-x64.zip`, macOS `-macos-arm64.dmg`, Linux
-`-linux-x86_64.AppImage` / `-linux-amd64.deb` / `-linux-x86_64.tar.gz`.
+Do not bump the website during a release. Before uploading the Pages artifact,
+the workflow checks out `main` (including on release events, whose ref is a
+tag) and runs `gh api repos/SilasVogt/newtopo/releases/latest` with its read-only
+`GITHUB_TOKEN`. GitHub's latest endpoint excludes drafts and prereleases.
+`tools/site-release.cjs` validates the JSON and writes the `vMAJOR.MINOR.PATCH`
+tag's version and six asset URLs into `site/index.html` for that deployment.
+The browser makes no release-data request and the generated HTML works without
+JavaScript.
+
+Uploaded asset filenames must match `newtopo-<version>-<suffix>` exactly:
+Windows `windows-x64-setup.exe` / `windows-x64.zip`, macOS `macos-arm64.dmg`, Linux
+`linux-x86_64.AppImage` / `linux-amd64.deb` / `linux-x86_64.tar.gz`.
 The cards link to the installer, DMG and AppImage; alternate formats have
-their own links. Update these patterns if packaging names or architectures change.
+their own links. Only the exact corresponding
+`https://github.com/SilasVogt/newtopo/releases/download/<tag>/<filename>` URL is
+accepted, and inserted values are HTML-escaped. Update the suffixes if packaging
+names or architectures change.
 
-The static HTML has no version number and every package link points to
+The committed HTML has no version number and every package link points to
 `https://github.com/SilasVogt/newtopo/releases/latest`. That fallback stays
-usable without JavaScript, offline from the API, or on API errors / rate limits.
-Missing assets keep their individual fallback links. The lookup sends no
-credentials or referrer and adds no dependencies or build step. Keeping it at
-runtime means publishing a release does not require redeploying Pages, and a
-release build or draft cannot advertise unpublished downloads.
+in the deployed HTML if the lookup fails, returns malformed data, or finds no
+supported stable release. Missing or invalid assets retain their individual
+fallbacks while other packages and the version label update. These cases log
+warnings and do not fail deployment. Generated HTML is never committed.
 
-Run the dependency-free release/fallback regression checks with Node.js:
+`release.yml` creates a **draft** with `GITHUB_TOKEN`; that does not update the
+site. Publish the reviewed draft through GitHub's UI or with
+`gh release edit vX.Y.Z --draft=false --repo SilasVogt/newtopo` using a user's
+token. This emits `release: published` and triggers Pages. GitHub suppresses
+workflow triggers from `GITHUB_TOKEN`, so do not use that token for publication;
+if needed, manually dispatch Pages after publishing. A published prerelease also
+triggers deployment, but the latest stable release remains on the page.
+See GitHub's [release event documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)
+and [workflow trigger token rules](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow#triggering-a-workflow-from-a-workflow).
+The trigger change must be merged before the next release is tagged; use a
+manual Pages run for an existing tag that predates it.
+
+To inspect generated HTML locally without changing the committed fallback:
+
+```sh
+gh api repos/SilasVogt/newtopo/releases/latest > /tmp/newtopo-release.json
+cp site/index.html /tmp/newtopo-index.html
+node tools/site-release.cjs /tmp/newtopo-index.html /tmp/newtopo-release.json
+```
+
+Run the dependency-free release/fallback regression checks with Node.js
+(CI runs these too):
 
 ```sh
 node --check site/main.js
+node --check tools/site-release.cjs
 node --test tools/site-release.test.cjs
 ```
 
