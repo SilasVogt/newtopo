@@ -1970,18 +1970,24 @@ mod cache_tests {
                 s.cad_fingerprint(&doc, b),
                 "{what}: CAD fingerprint"
             );
-            let (keys, st) = match doc.meshes.get(&b) {
-                Some(m) => (block_keys(&s.mesh_issues(b), None), m.0.to_output().stats()),
+            let (keys, mesh) = match doc.meshes.get(&b) {
+                Some(m) => (block_keys(&s.mesh_issues(b), None), m.0.to_output()),
                 None => {
                     let ctx = &s.bodies[&b].ctx;
-                    let mut cache = eval::cache::EvalCache::default();
-                    let ev = eval::evaluate_with(ctx, &doc, b, &mut cache);
+                    let ev = eval::evaluate(ctx, &doc, b);
                     let issues = eval::validate_body(ctx, &ev);
-                    (block_keys(&issues, Some(&ev.mesh)), ev.mesh.stats())
+                    (block_keys(&issues, Some(&ev.mesh)), ev.mesh)
                 }
             };
             assert_eq!(s.blocking_issues(b), keys, "{what}: blocking issues");
-            total += st;
+            // Compare every key, position, normal, path and polygon. JSON's
+            // float representation also distinguishes the sign of zero.
+            let actual = s.output().iter().find(|m| m.body == b).unwrap();
+            assert!(
+                serde_json::to_vec(actual).unwrap() == serde_json::to_vec(&mesh).unwrap(),
+                "{what}: body {b:?} output"
+            );
+            total += mesh.stats();
         }
         assert_eq!(s.stats(), total, "{what}: statistics");
         let out: Vec<MeshStats> = s.output().iter().map(|m| m.stats()).collect();
@@ -2050,6 +2056,8 @@ mod cache_tests {
         check(&mut f, "op on the fork");
         check(&mut s, "scene beside a changed fork");
         assert_ne!(f.fingerprint(b), s.fingerprint(b));
+        s = f;
+        check(&mut s, "adopted fork");
 
         // The document or a body replaced.
         let brep = MockBody::make_box(DVec3::new(2.0, 1.0, 1.0)).to_brep_bytes();
@@ -2063,6 +2071,11 @@ mod cache_tests {
         check(&mut s, "document replaced");
         assert!(s.undo());
         check(&mut s, "replaced document undone");
+
+        let k = Arc::new(MockKernel::default());
+        s = Scene::new(k.clone());
+        assert_eq!(import(&mut s, &k, 7.0), a);
+        check(&mut s, "scene replaced, body and face ids reused");
     }
 
     /// The gate compares the new output's problems with the old output's;

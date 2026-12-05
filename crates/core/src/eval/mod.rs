@@ -265,7 +265,6 @@ fn evaluate_inner(
             plans.slice_planes.insert(r.id, planes);
         }
     }
-    let all_patches: Vec<Patch> = s1s.iter().flat_map(|s| s.patches.iter().cloned()).collect();
     for r in &rules {
         if let Rule::Connect {
             patches,
@@ -278,7 +277,7 @@ fn evaluate_inner(
                 ctx,
                 doc,
                 body,
-                &all_patches,
+                &ev.patches,
                 patches,
                 *count_a,
                 *start_on_seam,
@@ -459,7 +458,7 @@ fn evaluate_inner(
         .collect();
     for r in start {
         crate::cancel::check();
-        if !mesh.regions[r].alive {
+        if !mesh.regions[r].alive || st.finished_polygon(ctx, &mesh, &pole_target, r) {
             continue;
         }
         let sig = cache::region_sig(&mesh, &st, &pole_target, r, doc.settings.autofill);
@@ -508,21 +507,20 @@ fn evaluate_inner(
     }
     // UV orientation check of every final polygon (the reliable flip test
     // for polygons that span a lot of curvature).
-    for (r, walks) in mesh.all_region_walks() {
+    let final_walks = mesh.all_region_walks();
+    for (&r, walks) in &final_walks {
         crate::cancel::check();
         if !mesh.regions[r].alive || walks.len() != 1 {
             continue;
         }
-        let chart = bridge::chart_for(ctx, &mesh, r, &walks);
+        let chart = bridge::chart_for(ctx, &mesh, r, walks);
         let plane = matches!(chart, bridge::Chart::Plane { .. });
         // Without a CAD normal the plane chart's side is arbitrary.
-        if plane && bridge::plane_chart_normal(ctx, &mesh, &walks).is_none() {
+        if plane && bridge::plane_chart_normal(ctx, &mesh, walks).is_none() {
             continue;
         }
-        let fidf = |v: usize| mesh.final_v(v, &pole_target);
-        let g = bridge::walk_geom(ctx, &mesh, &chart, &walks[0], &fidf);
         // Exported edges are straight: test the vertex polygon.
-        let poly: Vec<DVec2> = g.occ.iter().map(|o| o.d).collect();
+        let poly = chart.vertex_polygon(ctx, &mesh, &walks[0]);
         let area = geom2::signed_area(&poly);
         let reversed = if plane {
             plane_chart_reversed(&poly)
@@ -542,7 +540,7 @@ fn evaluate_inner(
         }
     }
     // 8. Emit.
-    ev.mesh = emit::emit(
+    ev.mesh = emit::emit_with(
         ctx,
         body,
         &mesh,
@@ -550,6 +548,8 @@ fn evaluate_inner(
         &hard,
         doc.settings.sharp_angle_deg,
         &fan,
+        &mut cache.samples,
+        &final_walks,
     );
     lap("emit");
     ev
@@ -714,10 +714,52 @@ fn stage3_cached(
     if let Some(v) = cache.get3(key) {
         return v;
     }
-    let (a, g) = face::stage3(ctx, ctx.face(f), s1, lines);
-    let v = (std::sync::Arc::new(a), std::sync::Arc::new(g));
+    let v = if lines.is_empty() {
+        // Stage 1 has already snapped these exact events. Only a seam
+        // dissolved for patch identity can change under the output guard.
+        let glued = if s1.glued.dissolved.contains(&true) {
+            std::sync::Arc::new(arr::Glued::build(&s1.arr, true))
+        } else {
+            s1.glued.clone()
+        };
+        (s1.arr.clone(), glued)
+    } else {
+        let (a, g) = face::stage3(ctx, ctx.face(f), s1, lines);
+        (std::sync::Arc::new(a), std::sync::Arc::new(g))
+    };
     cache.put3(key, v.clone());
     v
+}
+
+#[cfg(test)]
+mod arrangement_tests {
+    use super::*;
+    use newtopo_kernel::mock::{MockBody, MockKernel};
+    use std::sync::Arc;
+
+    #[test]
+    fn faces_without_lines_match_a_fresh_guarded_arrangement() {
+        let k = Arc::new(MockKernel::new());
+        for body in [
+            MockBody::make_box(DVec3::ONE),
+            MockBody::cylinder(2.0, 3.0),
+            MockBody::torus(4.0, 1.0),
+        ] {
+            let b = k.add_body(body);
+            let ctx = BodyCtx::build(k.clone(), b).unwrap();
+            for f in ctx.topo.face_ids() {
+                let fg = ctx.face(f);
+                let s1 = face::stage1(&ctx, b, fg, &[]);
+                let (arr, glued) =
+                    stage3_cached(&ctx, &mut cache::EvalCache::default(), f, &s1, 0, &[]);
+                assert!(Arc::ptr_eq(&arr, &s1.arr));
+                let (_, fresh) = face::stage3(&ctx, fg, &s1, &[]);
+                assert_eq!(glued.dissolved, fresh.dissolved);
+                assert_eq!(glued.region_of_cell, fresh.region_of_cell);
+                assert_eq!(glued.regions, fresh.regions);
+            }
+        }
+    }
 }
 
 /// Orientation test for a region spanning faces. It has no UV domain: its
