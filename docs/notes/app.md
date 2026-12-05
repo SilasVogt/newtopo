@@ -186,12 +186,13 @@ command degrades gracefully with no scene.
     crash file) never sees a cancel; `guard`-style catches must pass it on
     (`cancel::resume_if_cancel`). Op jobs end with
     `scene.prepare_output()`, so the view rebuild after `adopt` evaluates
-    nothing. Callers that need an op's outcome use `apply_then` / `apply_group_then`; `apply` still
-    returns it when the computation finished inside the call
-    (`Compute::sync`, on in `--shot` runs and the UI tests). The hovered
-    iso line is a `ViewJob` (dropped, and so cancelled, when the pointer
-    moves on) built from `Scene::iso_preview_job`, which holds the body's
-    data instead of the scene. Tests hold a worker with
+    nothing. Callers that need an op's outcome use `apply_then` /
+    `apply_group_then`; `apply` still returns it when the computation
+    finished inside the call (`Compute::sync`, on in `--shot` runs and the
+    UI tests). The hovered iso line is a `ViewJob` (dropped, and so
+    cancelled, when the pointer moves on) built from
+    `Scene::iso_preview_job`, which holds the body's data instead of the
+    scene. Tests hold a worker with
     `Compute::test_hold`.
     The UI thread asks one question before any kernel call or evaluation:
     `Compute::kernel_free()` (no computation running or stopping, no Iso
