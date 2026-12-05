@@ -260,8 +260,8 @@ evaluated output mesh. The output mesh is a cache, never the source of truth.
 **Closed edges, seams and poles.** These need explicit handling because OCCT
 represents them in ways that don't map to polygons directly:
 - **Shared vertices close exactly.** Pcurve end points that belong to the same
-  CAD vertex are snapped to their mean in UV (within 0.1 % of the face's
-  parameter span) before the arrangement is built, so loops close whatever
+  CAD vertex are snapped to their mean in UV (within 1 % of the face's
+  parameter span, per axis) before the arrangement is built, so loops close whatever
   the STEP file's vertex tolerance is (exporters often leave gaps far above
   the arrangement's own tolerance). Copies of one vertex on both sides of a
   seam are a period apart and stay separate.
@@ -469,7 +469,10 @@ pub enum Edit {
 ### 4.6 Evaluation pipeline
 1. Patches from faces + split lines.
 2. Each rule generates lines as UV polylines per face (exact iso lines, plane
-   sections, sampled geodesic-in-UV for cut segments).
+   sections, sampled geodesic-in-UV for cut segments). Refine clipped CAD-edge
+   crossings against the exact edge. Skip refinement for coincidence only
+   when both the event and the probe are already on the line within geometric
+   tolerance; a small residual slope alone is not coincidence.
 3. Per patch, build a planar **arrangement** in UV of patch boundary + lines,
    with exact/robust predicates, in the seam-cut domain. Then, as one global
    pass over all patches (these steps cross patch boundaries): dissolve seam
@@ -955,6 +958,13 @@ Adds lines that follow the way a face bends.
   auto-fill connects them. Lines never extend into unselected patches.
 - Flat patches (non-ring planes) can't be connected: toast suggests Surface
   Grid, Slice or auto-fill.
+- New segments on a curved edge can bulge past a neighbouring face's opposite
+  edge while that edge is still coarse, which would fold the neighbour's
+  polygon. The op is refused; when the folded polygon belongs to a face and
+  the op adds Connect, Grid or Slice lines, the toast says to add lines along
+  that edge first, or to try another count if the fold is on a face the op
+  gave lines. Other refusals give the generic reason.
+  Refusals name a problem the op adds, not one the body already had.
 - **Connect vertices**: in vertex mode, Connect with 2+ selected vertices makes
   `Join` rules between consecutive vertices (a line over the surface).
 - **AC**:
@@ -2013,7 +2023,7 @@ deterministic:
   6-fold flange, small assembly with layers, names and colours, and faces
   of one surface written as several faces (an arm with a split rounded end
   and split flat faces, a rod of two half cylinders) for the same-surface
-  merge. Optionally the
+  merge, cylinder with a slot in its side, thin-walled pipe. Optionally the
   public-domain NIST CAD test models for a large-file benchmark (downloaded at
   test time, not committed).
 - **Unit tests** for every AC in §6–§9.

@@ -994,3 +994,54 @@ fn occt_replace_merged_cube_faces_do_not_rebind_grid() {
         assert_valid(&mut s, new, "replaced adjacent cubes");
     }
 }
+
+fn connect_faces(s: &mut Scene, b: BodyId, faces: &[FaceId], a: u32) -> Result<(), String> {
+    let patches = PatchSel {
+        body: Some(b),
+        faces: faces.iter().map(|f| f.0).collect(),
+        ..Default::default()
+    };
+    s.apply(Op::Connect {
+        patches,
+        a,
+        b: 0,
+        start_on_seam: false,
+    })
+    .map(|_| ())
+    .map_err(|e| e.reason)
+}
+
+/// A generator line that runs along a slot's straight side used to move the
+/// shared corner by 1e-4 of the side's length, and the op was refused ("a
+/// polygon could not be made simple").
+#[test]
+fn connect_line_along_a_slot_side() {
+    let (mut s, b) = occt_scene("slotted_cylinder");
+    let t = s.ctx(b).unwrap().topo.clone();
+    let f = faces_of(&s, b, SurfaceKind::Cylinder)
+        .into_iter()
+        .max_by(|x, y| t.face(*x).area.total_cmp(&t.face(*y).area))
+        .unwrap();
+    assert_eq!(t.face(f).wires.len(), 2, "the cylinder face has a hole");
+    for a in [8, 16, 43] {
+        connect_faces(&mut s, b, &[f], a).unwrap_or_else(|e| panic!("A = {a}: {e}"));
+        assert_valid(&mut s, b, &format!("slotted cylinder, A = {a}"));
+    }
+}
+
+/// 43 segments on a pipe's bore bulge past the 8 segments of the outer rim, so
+/// the flat ends would fold. Refused; the reason names the way out, and the
+/// way out works.
+#[test]
+fn connect_refusal_names_the_coarse_neighbour() {
+    let (mut s, b) = occt_scene("thin_pipe");
+    let t = s.ctx(b).unwrap().topo.clone();
+    let mut cyl = faces_of(&s, b, SurfaceKind::Cylinder);
+    cyl.sort_by(|x, y| t.face(*x).area.total_cmp(&t.face(*y).area));
+    let (bore, outer) = (cyl[0], cyl[1]);
+    let why = connect_faces(&mut s, b, &[bore], 43).unwrap_err();
+    assert!(why.contains("too few segments"), "{why}");
+    connect_faces(&mut s, b, &[outer], 43).unwrap();
+    connect_faces(&mut s, b, &[bore], 43).unwrap();
+    assert_valid(&mut s, b, "thin pipe");
+}

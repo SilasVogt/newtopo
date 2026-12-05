@@ -566,6 +566,17 @@ fn refine_boundary_hits(
         let Some((mut f1, _)) = residual(x1) else {
             continue;
         };
+        // A line on a slot's straight side has no crossing to refine: the
+        // probe must not replace the shared corner. Require both residuals
+        // to be geometrically zero; a shallow UV slope can still cross.
+        let tol = if let Some((_, n)) = gl.plane {
+            fg.eps * n.length()
+        } else {
+            fg.eps / fg.metric.max_element()
+        };
+        if f0.abs() <= tol && f1.abs() <= tol {
+            continue;
+        }
         let (lo, hi) = (
             st.par[0].min(st.par[st.par.len() - 1]),
             st.par[0].max(st.par[st.par.len() - 1]),
@@ -613,5 +624,95 @@ fn refine_boundary_hits(
             }
         }
         let _ = project_par;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::clip::ClipOut;
+    use super::*;
+    use crate::keys::{EdgeOrSplit, LineKey, RuleId};
+    use newtopo_kernel::FaceId;
+    use newtopo_kernel::mock::geom::{Curve2, Curve3};
+    use newtopo_kernel::mock::{MockBody, MockKernel};
+    use std::f64::consts::FRAC_PI_4;
+    use std::sync::Arc;
+
+    #[test]
+    fn shallow_uv_residual_still_refines_a_curved_crossing() {
+        let face = FaceId(0);
+        let t0 = FRAC_PI_4;
+        let (lo, hi) = (t0 - 0.025, t0 + 0.025);
+        let pc = Curve2::Ellipse {
+            c: DVec2::ZERO,
+            a: DVec2::X,
+            b: DVec2::new(0.0, 2e6),
+        };
+        let mut body = MockBody::cylinder(1e6, 2e6);
+        // Supply the reviewer's exact pcurve on the cylinder to the kernel;
+        // the unit under test only needs this edge's clipped event.
+        let edge = body.add_edge(
+            Curve3::OnFace {
+                face: face.0,
+                pc: pc.clone(),
+            },
+            lo,
+            hi,
+            None,
+            None,
+        );
+        body.add_pcurve(edge, face, None, pc.clone());
+        let kernel = Arc::new(MockKernel::new());
+        let kbody = kernel.add_body(body);
+        let ctx = BodyCtx::build(kernel, kbody).unwrap();
+        let fg = ctx.face(face);
+        let u = 0.706885821826087;
+        let line = LineKey {
+            rule: RuleId(1),
+            index: 0,
+            sub: 0,
+        };
+        let gl = GLine {
+            who: Who::Line(line),
+            face,
+            pts: vec![DVec2::new(u, 0.0), DVec2::new(u, 2e6)],
+            closed: false,
+            allowed: None,
+            through: false,
+            seed: None,
+            end_keys: [None, None],
+            plane: None,
+        };
+        let stopper = ACurve {
+            owner: Owner::Cad(edge),
+            seam: None,
+            pts: vec![pc.eval(lo), pc.eval(hi)],
+            par: vec![lo, hi],
+            closed: false,
+        };
+        // The chord midpoint gives t0, but the exact curved crossing is at
+        // acos(u). Its small UV slope hides a metric u error of about 221.
+        let mut out = ClipOut {
+            curves: vec![],
+            events: vec![AEvent {
+                uv: (pc.eval(lo) + pc.eval(hi)) * 0.5,
+                key: VertexKey::OnBoundary {
+                    line,
+                    on: EdgeOrSplit::Cad(edge),
+                    end: 0,
+                },
+                inc: vec![(STOP, t0)],
+                artificial: false,
+                seam_rel: false,
+            }],
+        };
+        refine_boundary_hits(&ctx, fg, &gl, &[stopper], &mut out);
+        let event = &out.events[0];
+        assert!(
+            (event.inc[0].1 - u.acos()).abs() < 1e-12,
+            "crossing was not refined: t = {}",
+            event.inc[0].1
+        );
+        assert!((event.uv.x - u).abs() * fg.metric.x < fg.eps);
     }
 }
