@@ -573,18 +573,7 @@ impl Scene {
         issue: &Issue,
     ) -> &'static str {
         let ctx = &self.bodies[&b].ctx;
-        let faces: Vec<FaceId> = doc
-            .rules
-            .iter()
-            .filter(|r| !self.doc.rules.contains(r))
-            .filter(|r| {
-                matches!(
-                    r.rule,
-                    Rule::Connect { .. } | Rule::Grid { .. } | Rule::Slice { .. }
-                )
-            })
-            .flat_map(|r| eval::rule_faces(&r.rule, b, ctx))
-            .collect();
+        let faces = new_line_faces(&self.doc.rules, &doc.rules, |r| eval::rule_faces(r, b, ctx));
         if issue.kind == eval::IssueKind::Flipped
             && !faces.is_empty()
             && let Some(f) = issue_face(mesh, issue)
@@ -1469,6 +1458,26 @@ fn issue_face(mesh: &OutputMesh, i: &Issue) -> Option<FaceId> {
         .map(|p| p.face)
 }
 
+/// Faces that an op gives new spread lines (Connect, Grid, Slice). Ops add
+/// such lines as rules with fresh ids; a rule that keeps its id keeps its
+/// lines, also when a takeover removed some of its patches.
+fn new_line_faces(
+    old: &[crate::doc::RuleEntry],
+    new: &[crate::doc::RuleEntry],
+    faces: impl Fn(&Rule) -> Vec<FaceId>,
+) -> Vec<FaceId> {
+    new.iter()
+        .filter(|r| !old.iter().any(|o| o.id == r.id))
+        .filter(|r| {
+            matches!(
+                r.rule,
+                Rule::Connect { .. } | Rule::Grid { .. } | Rule::Slice { .. }
+            )
+        })
+        .flat_map(|r| faces(&r.rule))
+        .collect()
+}
+
 /// The first issue that wasn't there before (a body can have old ones, for
 /// example from its import), or the first of all.
 fn first_added<'a>(issues: &'a [Issue], mesh: &OutputMesh, mut before: Vec<BlockKey>) -> &'a Issue {
@@ -1529,8 +1538,43 @@ fn adopt_body(snap: &mut Document, entry: &BodyEntry, layer: &Layer, next_id: u3
 #[cfg(test)]
 mod added_issue_tests {
     use super::*;
+    use crate::doc::{PatchBound, RuleEntry};
     use crate::mesh::OutPolygon;
     use eval::IssueKind::{self, *};
+
+    #[test]
+    fn a_takeover_remnant_gets_no_new_lines() {
+        let patch = |f| PatchId {
+            body: BodyId(1),
+            face: FaceId(f),
+            u_lo: PatchBound::FaceBoundary,
+            u_hi: PatchBound::FaceBoundary,
+            v_lo: PatchBound::FaceBoundary,
+            v_hi: PatchBound::FaceBoundary,
+            region: 0,
+        };
+        let connect = |id, faces: &[u32], a| RuleEntry {
+            id: RuleId(id),
+            ordinal: id,
+            rule: Rule::Connect {
+                patches: faces.iter().map(|f| patch(*f)).collect(),
+                count_a: a,
+                count_b: 0,
+                start_on_seam: false,
+                flipped: vec![],
+            },
+            link_group: None,
+        };
+        let faces = |r: &Rule| match r {
+            Rule::Connect { patches, .. } => patches.iter().map(|p| p.face).collect(),
+            _ => vec![],
+        };
+        // Connect 8 on faces 7 and 8, then Connect 43 on face 7: the old
+        // rule keeps face 8 and its lines.
+        let old = [connect(1, &[7, 8], 8)];
+        let new = [connect(1, &[8], 8), connect(2, &[7], 43)];
+        assert_eq!(new_line_faces(&old, &new, faces), vec![FaceId(7)]);
+    }
 
     #[test]
     fn the_reason_is_about_an_issue_the_op_adds() {
