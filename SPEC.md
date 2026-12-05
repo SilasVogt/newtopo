@@ -231,6 +231,25 @@ evaluated output mesh. The output mesh is a cache, never the source of truth.
   dihedral angle.
 - Healing on import (`ShapeFix_Shape`, sewing with a tolerance setting).
   Report what was fixed and which faces failed.
+- **Same-surface merge** (last healing step, on by default, setting
+  "Merge faces on the same surface", CLI `--no-merge-faces`; off with
+  healing off). Some exporters write one smooth face as several faces on
+  the same surface (two quarter cylinders with the same axis and radius,
+  three pieces of one plane), and every edge between them would become an
+  output edge the CAD tool never showed. Neighbouring faces that lie on the
+  same plane, cylinder or other surface are joined into one face
+  (`ShapeUpgrade_UnifySameDomain`), so that edge goes away. Edges between
+  different surfaces always stay, also when they are tangent (a fillet and
+  its plane). Where a removed edge leaves a vertex between two pieces of
+  one curve bounding the same two faces, the pieces are joined too; every
+  other vertex stays, so a circle the file writes as two arcs is kept as it
+  is. The shape does not change: a merged face that fails `BRepCheck` or
+  does not mesh is undone (its source faces stay as they were), and if the
+  merged faces' area or the solids' volume changes by more than 1e-6
+  (relative), nothing is merged. Two half cylinders become one closed
+  cylinder with a seam (§4.1 seams). The heal report says "same-surface
+  merge: N faces merged into M" and keeps the count (`faces_merged`), so
+  merged faces are not mistaken for missing ones.
 - Objects keep their CAD name, layer, colour and assembly transform.
 
 **Closed edges, seams and poles.** These need explicit handling because OCCT
@@ -1184,7 +1203,12 @@ Properties:
   marked **Keep**, **Exclude**, or **Replace** (swap it for the same-named
   object already in the scene, carrying over that object's rules where faces
   still match). Search box, multi-select, select all / none.
-- Import options (remembered): healing on/off, sewing tolerance, units.
+- Import options (remembered): healing on/off, sewing tolerance, merge
+  faces on the same surface (§4.1, default on), units. They apply to new
+  imports only. **Replace** matches faces by congruence, so when the new
+  version's faces were merged and the old ones were not (or the other way
+  round), rules on faces that were joined or split find no match and are
+  dropped and counted in the report; rules on unchanged faces carry over.
 - Runs in the import helper process (§3.4) with a progress bar; UI stays
   responsive.
 - Post-import report: bodies, faces, fixes applied, faces that failed. If
@@ -1201,6 +1225,8 @@ Properties:
   `cad/source.sha256` (phase-reference overrides are part of `scene.json`), `uv/<body>.bin` (UVs from §9.2 keyed by polygon
   vertex keys, with a stale flag). The output mesh is not stored; it's
   re-evaluated. Hard-edge overrides are edits (§4.5) and live in `scene.json`.
+- Opening a scene never heals or merges: it uses the stored B-rep as it
+  is, whatever the import settings are now.
 - Newer format → refuse with a clear message. Older → migrate; one migration
   test per version bump.
 - Title shows "unsaved" for new scenes and a modified marker after changes.
@@ -1976,7 +2002,10 @@ deterministic:
   (`crates/testmodels` → `.step`): box, filleted box, cylinder with chamfers,
   plate with a 4 × 4 hole grid, revolved bottle, torus, sphere (poles),
   cone with a sharp tip (apex), torus trimmed by one hole, X-symmetric bracket,
-  6-fold flange, small assembly with layers, names and colours. Optionally the
+  6-fold flange, small assembly with layers, names and colours, and faces
+  of one surface written as several faces (an arm with a split rounded end
+  and split flat faces, a rod of two half cylinders) for the same-surface
+  merge. Optionally the
   public-domain NIST CAD test models for a large-file benchmark (downloaded at
   test time, not committed).
 - **Unit tests** for every AC in §6–§9.

@@ -95,6 +95,8 @@ impl Default for StatsPrefs {
 #[serde(default)]
 pub struct ImportPrefs {
     pub heal: bool,
+    /// Join neighbouring faces on the same surface (SPEC §4.1).
+    pub merge_faces: bool,
     pub sewing_tolerance: f64,
     pub units: String,
 }
@@ -103,6 +105,7 @@ impl Default for ImportPrefs {
     fn default() -> Self {
         ImportPrefs {
             heal: true,
+            merge_faces: true,
             sewing_tolerance: 1e-3,
             units: "mm".into(),
         }

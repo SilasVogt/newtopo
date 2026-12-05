@@ -17,6 +17,10 @@ pub fn occt_scene(name: &str) -> (Scene, BodyId) {
 }
 
 pub fn occt_scene_all(name: &str) -> (Scene, Vec<BodyId>) {
+    occt_scene_with(name, HealSettings::default())
+}
+
+pub fn occt_scene_with(name: &str, heal: HealSettings) -> (Scene, Vec<BodyId>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(format!("{name}.step"));
     newtopo_testmodels::write_model(newtopo_testmodels::model(name).unwrap(), &path).unwrap();
@@ -25,7 +29,7 @@ pub fn occt_scene_all(name: &str) -> (Scene, Vec<BodyId>) {
     let mut s = Scene::new(k.clone());
     let mut ids = Vec::new();
     for b in file.bodies {
-        let heal = k.heal(b.body, HealSettings::default()).unwrap_or_default();
+        let heal = k.heal(b.body, heal).unwrap_or_default();
         ids.push(s.add_kernel_body(b.body, b.attrs, heal, None).unwrap());
     }
     (s, ids)
@@ -759,4 +763,118 @@ fn occt_through_iso_walk_ends_and_keeps_both_sides() {
         }
     }
     assert!(checked > 0);
+}
+
+fn connect(b: BodyId, f: FaceId, a: u32, bb: u32) -> Op {
+    Op::Connect {
+        patches: PatchSel {
+            body: Some(b),
+            faces: vec![f.0],
+            ..Default::default()
+        },
+        a,
+        b: bb,
+        start_on_seam: false,
+    }
+}
+
+/// SPEC §4.1: faces joined on import evaluate and take Connect, also when
+/// two half cylinders became one closed cylinder.
+#[test]
+fn occt_merged_faces_take_connect() {
+    let (mut s, ids) = occt_scene_all("split_faces");
+    for (b, faces) in ids.into_iter().zip([6, 3]) {
+        assert_eq!(s.ctx(b).unwrap().topo.faces.len(), faces);
+        assert_valid(&mut s, b, "merged, untouched");
+        let cyl = faces_of(&s, b, SurfaceKind::Cylinder);
+        assert_eq!(cyl.len(), 1);
+        for (a, bb) in [(8, 0), (8, 2), (43, 0)] {
+            s.apply(connect(b, cyl[0], a, bb))
+                .unwrap_or_else(|e| panic!("connect {a}/{bb}: {e}"));
+            assert_valid(&mut s, b, &format!("merged, connect {a}/{bb}"));
+        }
+    }
+}
+
+/// SPEC §8.2: a saved scene keeps the B-rep it was saved with; opening it
+/// never runs the same-surface merge.
+#[test]
+fn occt_saved_scene_keeps_split_faces() {
+    let off = HealSettings {
+        merge_faces: false,
+        ..HealSettings::default()
+    };
+    let (mut s, ids) = occt_scene_with("split_faces", off);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("split.ntopo");
+    s.save(&path).unwrap();
+    let k = Arc::new(OcctKernel::new());
+    let again = Scene::load(k, &path).unwrap();
+    let counts: Vec<usize> = again
+        .doc()
+        .bodies
+        .iter()
+        .map(|b| again.ctx(b.id).unwrap().topo.faces.len())
+        .collect();
+    assert_eq!(counts, [11, 6]);
+    assert_eq!(ids.len(), 2);
+}
+
+/// SPEC §8.1: Replace with a merged version of a body imported unmerged.
+/// Rules on faces that still exist carry over; rules on faces that were
+/// joined are dropped and counted, and the result validates.
+#[test]
+fn occt_replace_unmerged_with_merged() {
+    let off = HealSettings {
+        merge_faces: false,
+        ..HealSettings::default()
+    };
+    let (mut s, ids) = occt_scene_with("split_faces", off);
+    let arm = ids[0];
+    let quarter = faces_of(&s, arm, SurfaceKind::Cylinder)[0];
+    s.apply(connect(arm, quarter, 4, 0)).unwrap();
+    // The flat end at x = 0 is the same face before and after the merge.
+    let t = s.ctx(arm).unwrap().topo.clone();
+    let end = t
+        .face_ids()
+        .find(|f| {
+            let fs = &t.face(*f).surface;
+            fs.kind == SurfaceKind::Plane
+                && fs.axis_dir.is_some_and(|d| d.x.abs() > 0.99)
+                && fs.axis_origin.is_some_and(|o| o.x.abs() < 1e-9)
+        })
+        .unwrap();
+    s.apply(Op::Grid {
+        patches: PatchSel {
+            body: Some(arm),
+            faces: vec![end.0],
+            ..Default::default()
+        },
+        u: 2,
+        v: 1,
+        start_on_seam: false,
+        spacing: Spacing::ArcLength,
+    })
+    .unwrap();
+    assert_eq!(s.doc().rules.len(), 2);
+    // The merged arm, as a new import would bring it.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("split_faces.step");
+    newtopo_testmodels::write_model(newtopo_testmodels::model("split_faces").unwrap(), &path)
+        .unwrap();
+    let k = OcctKernel::new();
+    let file = k.import_file(&path, CadFormat::Step, 0.001).unwrap();
+    let nb = &file.bodies[0];
+    let heal = k.heal(nb.body, HealSettings::default()).unwrap();
+    assert_eq!(heal.faces_merged, 5);
+    let brep = newtopo_kernel::CadKernel::save_brep(&k, nb.body).unwrap();
+    let rep = s
+        .replace_body_with_report(arm, &brep, nb.attrs.clone(), heal)
+        .unwrap();
+    let new = rep.new_body.unwrap();
+    assert_eq!(s.ctx(new).unwrap().topo.faces.len(), 6);
+    assert_eq!(rep.rules_kept, 1, "{rep:?}");
+    assert_eq!(rep.rules_dropped, 1, "{rep:?}");
+    assert!(rep.unmatched.contains(&quarter), "{rep:?}");
+    assert_valid(&mut s, new, "replaced with merged");
 }

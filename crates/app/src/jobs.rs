@@ -332,6 +332,7 @@ impl AppState {
         let (tx, rx) = channel();
         let opts = ImportOptions {
             heal: self.prefs.import.heal,
+            merge_faces: self.prefs.import.merge_faces,
             sewing_tolerance: self.prefs.import.sewing_tolerance,
             // Geometry is stored in the scene's units: convert into the open
             // scene's units, or into the preferred units for a new scene.

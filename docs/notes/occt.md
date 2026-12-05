@@ -60,6 +60,22 @@ the Open CASCADE 8.0.1 reference documentation and headers, own design.
    solids are never turned into shells. `failed_faces` = faces failing
    `BRepCheck_Analyzer` after healing; an "invalid faces before/after" line is
    added when any were invalid.
+16. **Same-surface merge** (SPEC §4.1). Runs after sewing, inside `heal`,
+   when `HealOptions::merge_faces`. Details worth knowing:
+   - `ShapeUpgrade_UnifySameDomain(shape, UnifyEdges, UnifyFaces, …)`: the
+     edges flag comes first.
+   - It runs twice: faces only, to learn which edges disappear inside a
+     merged face; then faces and edges with every vertex that is not on such
+     an edge passed to `KeepShapes`, so only vertices the merge freed go.
+     Joining edges everywhere would also join a circle written as two arcs,
+     which changes vertices the user never asked about.
+   - The fixed-order `BRepGProp` integration differs by more than 1e-5
+     between the split and merged parametrisation of the same B-spline or
+     cylinder face (it would refuse every merge on the tester's model); the
+     adaptive variant (`Eps = 1e-9`) agrees to 1e-9. A face set's own
+     volume share (`VolumeProperties` on loose faces) does not agree even
+     then, so the volume is compared per solid.
+   - Cost on a 451-face model (debug build): 4.9 s → 7.6 s import.
 9. **One OCCT thread per process.** The thread lives in `occt-shim`
    (`newtopo_occt_shim::run`), shared by `OcctKernel` and the test-shape
    builder, so body ids are unique per process and nothing touches OCCT

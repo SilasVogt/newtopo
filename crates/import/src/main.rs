@@ -23,9 +23,12 @@ struct Args {
     /// Output directory (created if missing).
     #[arg(long)]
     out_dir: PathBuf,
-    /// Skip ShapeFix and sewing.
+    /// Skip ShapeFix, sewing and the same-surface merge.
     #[arg(long)]
     no_heal: bool,
+    /// Keep neighbouring faces that lie on the same surface apart.
+    #[arg(long)]
+    no_merge_faces: bool,
     /// Sewing tolerance in target units.
     #[arg(long, default_value_t = 1e-3)]
     sewing_tol: f64,
@@ -82,6 +85,7 @@ fn run(a: &Args) -> Result<()> {
         fix: !a.no_heal,
         sew: !a.no_heal,
         sewing_tolerance: a.sewing_tol,
+        merge_faces: !a.no_heal && !a.no_merge_faces,
     };
     let mut bodies = Vec::with_capacity(n);
     for (i, b) in file.bodies.iter().enumerate() {
@@ -102,6 +106,7 @@ fn run(a: &Args) -> Result<()> {
                 let no_op = HealSettings {
                     fix: false,
                     sew: false,
+                    merge_faces: false,
                     ..settings
                 };
                 let mut r = k.heal(b.body, no_op).unwrap_or_default();

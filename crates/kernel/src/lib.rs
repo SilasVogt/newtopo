@@ -259,6 +259,11 @@ pub struct HealReport {
     pub failed_faces: Vec<FaceId>,
     pub faces_before: usize,
     pub faces_after: usize,
+    /// Faces that went away by joining a neighbour on the same surface
+    /// (`faces_before - faces_after` when nothing else changed). Missing in
+    /// reports from before the merge existed.
+    #[serde(default)]
+    pub faces_merged: usize,
 }
 
 /// The kernel API. All methods are batched (slices in, vectors out) so a

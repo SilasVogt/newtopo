@@ -4,7 +4,7 @@
 
 use newtopo_kernel::occt::checks::{CheckOptions, check_body};
 use newtopo_kernel::occt::{CadFormat, HealSettings, LoadedFile, OcctKernel};
-use newtopo_kernel::{BodyTopology, CadKernel, SurfaceKind};
+use newtopo_kernel::{BodyTopology, CadKernel, FaceTopo, SurfaceKind};
 use newtopo_testmodels::{MODELS, model, write_model, write_model_brep};
 
 fn import(name: &str) -> (OcctKernel, LoadedFile) {
@@ -34,7 +34,18 @@ fn every_model_passes_invariants() {
                 m.name,
                 report
             );
-            assert_eq!(report.faces_before, report.faces_after, "{}", m.name);
+            assert_eq!(
+                report.faces_before,
+                report.faces_after + report.faces_merged,
+                "{}",
+                m.name
+            );
+            // The same-surface merge touches no model whose faces lie on
+            // different surfaces (fillets, chamfers and the bottle's spline
+            // run tangent into their neighbours and must stay).
+            if m.name != "split_faces" {
+                assert_eq!(report.faces_merged, 0, "{}: {:?}", m.name, report);
+            }
             // Binary round trip keeps ids and topology.
             let t = k.topology(b.body).unwrap();
             let again = k.load_brep(&k.save_brep(b.body).unwrap()).unwrap();
@@ -240,4 +251,114 @@ fn units_scale_geometry() {
     };
     assert!((ext(&mm) - 40.0).abs() < 1e-9);
     assert!((ext(&cm) - 4.0).abs() < 1e-9);
+}
+
+/// Two faces lie on the same plane or the same cylinder.
+fn same_surface(a: &FaceTopo, b: &FaceTopo) -> bool {
+    let (a, b) = (&a.surface, &b.surface);
+    let (Some(oa), Some(da), Some(ob), Some(db)) =
+        (a.axis_origin, a.axis_dir, b.axis_origin, b.axis_dir)
+    else {
+        return false;
+    };
+    if a.kind != b.kind || da.cross(db).length() > 1e-9 {
+        return false;
+    }
+    match a.kind {
+        SurfaceKind::Plane => (ob - oa).dot(da).abs() < 1e-7,
+        SurfaceKind::Cylinder => {
+            (a.params[0] - b.params[0]).abs() < 1e-7 && (ob - oa).cross(da).length() < 1e-7
+        }
+        _ => false,
+    }
+}
+
+/// Edges between two faces of the same surface, and tangent edges between
+/// different surfaces.
+fn redundant_and_tangent(t: &BodyTopology) -> (usize, usize) {
+    let (mut same, mut tangent) = (0, 0);
+    for e in t.edges.iter().filter(|e| e.faces.len() == 2) {
+        let (a, b) = (t.face(e.faces[0]), t.face(e.faces[1]));
+        if same_surface(a, b) {
+            same += 1;
+        } else if e.dihedral.is_some_and(|d| d < 1e-3) {
+            tangent += 1;
+        }
+    }
+    (same, tangent)
+}
+
+/// SPEC §4.1: on import, neighbouring faces on the same surface are joined,
+/// so the edge between them goes away; the area does not change; edges
+/// between different surfaces stay, also when they are tangent. Two half
+/// cylinders become one closed cylinder with a seam.
+#[test]
+fn split_faces_merge_on_import() {
+    for merge in [false, true] {
+        let (k, f) = import("split_faces");
+        assert_eq!(f.bodies.len(), 2);
+        let settings = HealSettings {
+            merge_faces: merge,
+            ..Default::default()
+        };
+        let area = |t: &BodyTopology| t.faces.iter().map(|f| f.area).sum::<f64>();
+        // body, faces / same-surface edges unmerged, faces merged, report
+        let expect = [
+            ("Arm", 11, 7, 6, "same-surface merge: 8 faces merged into 3"),
+            (
+                "Split rod",
+                6,
+                4,
+                3,
+                "same-surface merge: 6 faces merged into 3",
+            ),
+        ];
+        for (b, (name, split, redundant, joined, fix)) in f.bodies.iter().zip(expect) {
+            assert_eq!(b.attrs.name, name);
+            let before = k.topology(b.body).unwrap();
+            assert_eq!(before.faces.len(), split, "{name}");
+            assert_eq!(redundant_and_tangent(&before).0, redundant, "{name}");
+            let r = k.heal(b.body, settings).unwrap();
+            let t = k.topology(b.body).unwrap();
+            let (same, tangent) = redundant_and_tangent(&t);
+            if merge {
+                assert_eq!(t.faces.len(), joined, "{name}");
+                assert_eq!(r.faces_merged, split - joined, "{name}");
+                assert!(r.fixes.iter().any(|f| f == fix), "{name}: {:?}", r.fixes);
+                assert_eq!(
+                    same, 0,
+                    "{name}: an edge between faces of one surface stayed"
+                );
+            } else {
+                assert_eq!(t.faces.len(), split, "{name}");
+                assert_eq!(r.faces_merged, 0, "{name}");
+                assert_eq!(same, redundant, "{name}");
+            }
+            let rel = (area(&t) - area(&before)).abs() / area(&before);
+            assert!(rel < 1e-6, "{name}: area changed by {rel}");
+            let errs = check_body(&k, b.body, CheckOptions::default());
+            assert!(errs.is_empty(), "{name} merge {merge}: {errs:?}");
+            if name == "Arm" {
+                // The flat sides run tangent into the rounded end.
+                assert_eq!(tangent, 2, "{name}: tangent edges");
+            } else if merge {
+                let cyl: Vec<_> = t
+                    .faces
+                    .iter()
+                    .filter(|f| f.surface.kind == SurfaceKind::Cylinder)
+                    .collect();
+                assert_eq!(cyl.len(), 1);
+                assert!(
+                    cyl[0].surface.u_closed,
+                    "rod: merged cylinder is not closed"
+                );
+                assert_eq!(t.edges.iter().filter(|e| e.seam).count(), 1);
+                // Each rim is one closed circle: the vertices that only the
+                // removed edges needed are gone.
+                assert_eq!(t.edges.iter().filter(|e| e.closed && !e.seam).count(), 2);
+                assert_eq!(t.vertices.len(), 2);
+            }
+            k.unload(b.body);
+        }
+    }
 }

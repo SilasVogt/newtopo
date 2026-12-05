@@ -27,6 +27,8 @@ pub mod ffi {
         /// Sew faces when the shape has free edges.
         sew: bool,
         sewing_tolerance: f64,
+        /// Join neighbouring faces that lie on the same surface.
+        merge_faces: bool,
     }
 
     struct HealResult {
@@ -35,6 +37,8 @@ pub mod ffi {
         failed_faces: Vec<u32>,
         faces_before: usize,
         faces_after: usize,
+        /// Faces that went away by joining a neighbour on the same surface.
+        faces_merged: usize,
     }
 
     struct SurfaceInfoFfi {

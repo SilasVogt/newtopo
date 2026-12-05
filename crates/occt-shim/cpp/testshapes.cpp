@@ -152,7 +152,7 @@ uint32_t ts_chamfer(Store &s, uint32_t body, rust::Slice<const uint32_t> edges, 
   return done(s, mk, "chamfer");
 }
 
-uint32_t ts_boolean(Store &s, uint8_t op, uint32_t a, rust::Slice<const uint32_t> tools) {
+uint32_t ts_boolean(Store &s, uint8_t op, uint32_t a, rust::Slice<const uint32_t> tools, bool simplify) {
   NCollection_List<TopoDS_Shape> args, tl;
   args.Append(shape_of(s, a));
   for (uint32_t t : tools) {
@@ -172,7 +172,9 @@ uint32_t ts_boolean(Store &s, uint8_t op, uint32_t a, rust::Slice<const uint32_t
   if (mk->HasErrors()) {
     fail("boolean failed");
   }
-  mk->SimplifyResult();
+  if (simplify) {
+    mk->SimplifyResult();
+  }
   return done(s, *mk, "boolean");
 }
 

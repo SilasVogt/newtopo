@@ -2,13 +2,19 @@
 #include "newtopo-occt-shim/cpp/shim.h"
 #include "newtopo-occt-shim/src/lib.rs.h"
 
+#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_History.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BinTools.hxx>
+#include <Bnd_Box.hxx>
+#include <GProp_GProps.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <IGESCAFControl_Reader.hxx>
 #include <Message_Msg.hxx>
@@ -17,6 +23,7 @@
 #include <ShapeExtend_MsgRegistrator.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeFix_Solid.hxx>
+#include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_ErrorHandler.hxx>
 #include <TCollection_AsciiString.hxx>
 #include <TDF_Label.hxx>
@@ -26,6 +33,7 @@
 #include <TopExp_Explorer.hxx>
 #include <NCollection_IndexedDataMap.hxx>
 #include <NCollection_List.hxx>
+#include <NCollection_Map.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shell.hxx>
@@ -35,6 +43,9 @@
 #include <XCAFDoc_LayerTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 
+#include <algorithm>
+#include <cmath>
+#include <set>
 #include <sstream>
 
 namespace ntshim {
@@ -123,6 +134,203 @@ std::vector<uint32_t> invalid_faces(const ShapeMap &faces) {
     }
   }
   return bad;
+}
+
+// Integrated adaptively: the fixed-order default differs by more than 1e-5
+// between two parametrisations of the same B-spline or cylinder face.
+double area_of(const TopoDS_Shape &faces) {
+  GProp_GProps g;
+  BRepGProp::SurfaceProperties(faces, g, 1e-9);
+  return g.Mass();
+}
+
+double solid_volume(const TopoDS_Shape &s) {
+  double v = 0.0;
+  for (TopExp_Explorer ex(s, TopAbs_SOLID); ex.More(); ex.Next()) {
+    GProp_GProps g;
+    BRepGProp::VolumeProperties(ex.Current(), g, 1e-9);
+    v += g.Mass();
+  }
+  return v;
+}
+
+// A face the merge produced must check valid and mesh, or it is not used.
+bool merged_face_ok(const TopoDS_Face &f, double deflection) {
+  BRepCheck_Analyzer an(f, true);
+  if (!an.IsValid()) {
+    return false;
+  }
+  BRepMesh_IncrementalMesh mesh(f, deflection, false, 0.5, false);
+  TopLoc_Location loc;
+  bool ok = !BRep_Tool::Triangulation(f, loc).IsNull();
+  BRepTools::Clean(f);
+  return ok;
+}
+
+struct MergeOutcome {
+  TopoDS_Shape shape;
+  int faces_in = 0;    // faces that were joined with a neighbour
+  int faces_out = 0;   // faces they became
+  int kept = 0;        // faces left as they were because a merged face failed
+  std::string skipped; // non-empty: nothing was merged, and why
+};
+
+using ShapeSet = NCollection_Map<TopoDS_Shape, TopTools_ShapeMapHasher>;
+
+struct MergeRun {
+  TopoDS_Shape out;
+  ShapeMap out_faces;
+  // Every result face that is not an input face -> the input faces it
+  // replaces: several for a merge, one for a face whose edges were joined.
+  std::map<int, std::vector<int>> changed;
+  int merged_in = 0, merged_out = 0;
+};
+
+MergeRun run_unify(const TopoDS_Shape &in, const ShapeMap &in_faces, bool edges, const ShapeSet &keep) {
+  ShapeUpgrade_UnifySameDomain u(in, /*UnifyEdges=*/edges, /*UnifyFaces=*/true, /*ConcatBSplines=*/false);
+  u.KeepShapes(keep);
+  u.Build();
+  MergeRun r;
+  r.out = u.Shape();
+  TopExp::MapShapes(r.out, TopAbs_FACE, r.out_faces);
+  const Handle(BRepTools_History) &h = u.History();
+  if (h.IsNull()) {
+    r.out = in; // no history, no way to check the result: use nothing of it
+    r.out_faces = in_faces;
+    return r;
+  }
+  for (int i = 1; i <= in_faces.Extent(); ++i) {
+    for (const TopoDS_Shape &f : h->Modified(in_faces(i))) {
+      int j = r.out_faces.FindIndex(f);
+      if (j > 0) {
+        r.changed[j].push_back(i);
+      }
+    }
+  }
+  for (const auto &c : r.changed) {
+    if (c.second.size() > 1) {
+      r.merged_in += static_cast<int>(c.second.size());
+      r.merged_out += 1;
+    }
+  }
+  return r;
+}
+
+// Joins neighbouring faces that lie on the same surface (same plane, same
+// cylinder, ...), so the edge between them disappears (SPEC §4.1). Edges
+// between different surfaces stay, tangent or not. Where a removed edge
+// leaves a vertex between two pieces of one curve bounding the same two
+// faces, those pieces are joined too; every other vertex is kept, so a
+// circle the file writes as two arcs stays as it was. A changed face that
+// fails BRepCheck or meshing is undone (its source faces keep their edges
+// and vertices) and the merge runs again; if the changed faces' area or the
+// solids' volume differs by more than 1e-6, nothing is merged.
+MergeOutcome merge_same_surface(const TopoDS_Shape &in) {
+  MergeOutcome m;
+  m.shape = in;
+  Bnd_Box box;
+  BRepBndLib::Add(in, box);
+  if (box.IsVoid()) {
+    return m;
+  }
+  double diag = std::sqrt(box.SquareExtent());
+  double deflection = std::max(1e-3 * diag, 1e-6);
+  ShapeMap in_faces, in_vertices;
+  TopExp::MapShapes(in, TopAbs_FACE, in_faces);
+  TopExp::MapShapes(in, TopAbs_VERTEX, in_vertices);
+  ShapeSet keep_edges, keep_vertices; // around faces whose change failed
+  std::set<int> kept;                 // those faces
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    // Pass 1, faces only: which edges disappear inside a merged face.
+    MergeRun faces_only = run_unify(in, in_faces, false, keep_edges);
+    if (faces_only.merged_out == 0) {
+      return m;
+    }
+    ShapeSet freed; // vertices of removed edges
+    for (const auto &g : faces_only.changed) {
+      if (g.second.size() < 2) {
+        continue;
+      }
+      std::map<int, int> uses; // edge (index in group_edges) -> faces of the group using it
+      ShapeMap group_edges;
+      for (int i : g.second) {
+        ShapeMap fe;
+        TopExp::MapShapes(in_faces(i), TopAbs_EDGE, fe);
+        for (int k = 1; k <= fe.Extent(); ++k) {
+          uses[group_edges.Add(fe(k))] += 1;
+        }
+      }
+      for (const auto &u : uses) {
+        if (u.second > 1) {
+          for (TopExp_Explorer ex(group_edges(u.first), TopAbs_VERTEX); ex.More(); ex.Next()) {
+            freed.Add(ex.Current());
+          }
+        }
+      }
+    }
+    // Pass 2, faces and edges; every vertex the merge did not free is kept.
+    ShapeSet keep = keep_edges;
+    for (int i = 1; i <= in_vertices.Extent(); ++i) {
+      if (!freed.Contains(in_vertices(i)) || keep_vertices.Contains(in_vertices(i))) {
+        keep.Add(in_vertices(i));
+      }
+    }
+    MergeRun r = run_unify(in, in_faces, true, keep);
+    if (r.out_faces.Extent() != in_faces.Extent() - (r.merged_in - r.merged_out)) {
+      m.skipped = "the merge lost track of faces";
+      return m;
+    }
+    bool clean = true;
+    for (const auto &c : r.changed) {
+      if (merged_face_ok(TopoDS::Face(r.out_faces(c.first)), deflection)) {
+        continue;
+      }
+      clean = false;
+      for (int i : c.second) {
+        kept.insert(i);
+        for (TopExp_Explorer ex(in_faces(i), TopAbs_EDGE); ex.More(); ex.Next()) {
+          keep_edges.Add(ex.Current());
+        }
+        for (TopExp_Explorer ex(in_faces(i), TopAbs_VERTEX); ex.More(); ex.Next()) {
+          keep_vertices.Add(ex.Current());
+        }
+      }
+    }
+    if (!clean) {
+      continue;
+    }
+    if (r.merged_out == 0) {
+      m.kept = static_cast<int>(kept.size());
+      return m;
+    }
+    BRep_Builder bb;
+    TopoDS_Compound src, dst;
+    bb.MakeCompound(src);
+    bb.MakeCompound(dst);
+    for (const auto &c : r.changed) {
+      bb.Add(dst, r.out_faces(c.first));
+      for (int i : c.second) {
+        bb.Add(src, in_faces(i));
+      }
+    }
+    double a0 = area_of(src), a1 = area_of(dst);
+    double v0 = solid_volume(in), v1 = solid_volume(r.out);
+    if (std::abs(a1 - a0) > 1e-6 * std::abs(a0) || std::abs(v1 - v0) > 1e-6 * std::abs(v0)) {
+      std::ostringstream why;
+      why.precision(12);
+      why << "the merged faces' area changed from " << a0 << " to " << a1 << ", the volume from " << v0
+          << " to " << v1;
+      m.skipped = why.str();
+      return m;
+    }
+    m.faces_in = r.merged_in;
+    m.faces_out = r.merged_out;
+    m.kept = static_cast<int>(kept.size());
+    m.shape = r.out;
+    return m;
+  }
+  m.skipped = "merged faces did not check valid or mesh";
+  return m;
 }
 
 std::string label_name(const TDF_Label &l) {
@@ -444,7 +652,7 @@ ImportResultFfi import_cad(Store &s, rust::Str path, uint8_t format, double unit
 HealResult heal(Store &s, uint32_t body, const HealOptions &o) {
   OCC_CATCH_SIGNALS
   Body &b = s.body(body);
-  HealResult r;
+  HealResult r{};
   TopoDS_Shape shape = b.shape;
   r.faces_before = static_cast<size_t>(count_faces(shape));
   size_t invalid_before = invalid_faces(b.faces).size();
@@ -518,6 +726,33 @@ HealResult heal(Store &s, uint32_t body, const HealOptions &o) {
         shape = sewn;
       }
     }
+  }
+
+  if (o.merge_faces) {
+    // A failure inside the merge must not cost the fixes above.
+    MergeOutcome mo;
+    try {
+      OCC_CATCH_SIGNALS
+      mo = merge_same_surface(shape);
+    } catch (const Standard_Failure &e) {
+      std::ostringstream m;
+      e.Print(m);
+      mo = MergeOutcome();
+      mo.shape = shape;
+      mo.skipped = "Open CASCADE failed: " + m.str();
+    }
+    if (!mo.skipped.empty()) {
+      r.fixes.push_back(rust::String("same-surface merge skipped: " + mo.skipped));
+    } else if (mo.faces_in > 0) {
+      std::string m = "same-surface merge: " + std::to_string(mo.faces_in) + " faces merged into " +
+                      std::to_string(mo.faces_out);
+      if (mo.kept > 0) {
+        m += ", " + std::to_string(mo.kept) + " faces left unmerged (the merged face did not check valid or mesh)";
+      }
+      r.fixes.push_back(rust::String(m));
+      r.faces_merged = static_cast<size_t>(mo.faces_in - mo.faces_out);
+    }
+    shape = mo.shape;
   }
 
   if (!shape.IsSame(b.shape) || shape.Orientation() != b.shape.Orientation()) {

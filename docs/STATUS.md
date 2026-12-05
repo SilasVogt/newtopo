@@ -8,7 +8,7 @@ What [`SPEC.md`](../SPEC.md) asks for and where the implementation stands.
 | Phase | State | Notes |
 | --- | --- | --- |
 | P0 Skeleton | ✅ | Workspace, `occt-shim` on OCCT 8.0.1, `CadKernel` + `MockKernel`, reference models, `newtopo-cli info`. CI on Linux, Windows, macOS. |
-| P1 Import and view | ✅ | Import helper process with progress/cancel/timeout, import list, heal report, layers, outliner, navigation presets, view cube, selection modes, box/lasso, hide/isolate, command palette, statistics. |
+| P1 Import and view | ✅ | Import helper process with progress/cancel/timeout, import list, heal report (with the same-surface face merge), layers, outliner, navigation presets, view cube, selection modes, box/lasso, hide/isolate, command palette, statistics. |
 | P2 Document engine | ✅ | Patches, split lines, rules, anchors, keys, arrangement, seams/poles/placeholders, bridging, undo, `.ntopo` save/load, preview, `run`/`validate`/`render`. |
 | P3 Core loop | ✅ | Connect, Surface Grid, Slice, shared segment panel, auto-fill, loop/ring/every-other. |
 | P4 Precision and cleanup | ✅ | Iso (through, split), Cut, Join, Remove edge, Collapse, Target Weld, Remove CAD edge, dormant edits. The radial menu shipped here was later removed. |
@@ -67,7 +67,7 @@ opt-in tests (Blender headless import and bridge, which need `NEWTOPO_BLENDER=1`
   vertices), quads-only on convex even polygons, timing.
 - Export goldens for OBJ/GLB/FBX, FBX read-back with `ufbx`, Blender
   headless import of all formats (opt-in).
-- OCCT kernel invariants on all 12 reference models; import helper crash,
+- OCCT kernel invariants on all 13 reference models; import helper crash,
   hang, timeout and malformed-file handling.
 - App: UI tests driven with synthetic input; renderer incl. one headless GPU
   render. Problem reports: scrubbing of home and user name, folder

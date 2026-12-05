@@ -217,6 +217,12 @@ impl AppState {
                 ui.label("");
                 crate::kit::checkbox(ui, &mut self.prefs.import.heal, S::IMPORT_HEAL);
                 ui.end_row();
+                ui.label("");
+                ui.add_enabled_ui(self.prefs.import.heal, |ui| {
+                    crate::kit::checkbox(ui, &mut self.prefs.import.merge_faces, S::IMPORT_MERGE)
+                        .on_hover_text(S::IMPORT_MERGE_TIP);
+                });
+                ui.end_row();
                 ui.label(S::IMPORT_SEWING);
                 ui.add_enabled(
                     self.prefs.import.heal,

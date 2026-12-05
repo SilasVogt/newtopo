@@ -72,6 +72,9 @@ pub struct HealSettings {
     /// Sew faces when the body has free edges.
     pub sew: bool,
     pub sewing_tolerance: f64,
+    /// Join neighbouring faces that lie on the same surface, so the edge
+    /// between them goes away (`ShapeUpgrade_UnifySameDomain`).
+    pub merge_faces: bool,
 }
 
 impl Default for HealSettings {
@@ -80,6 +83,7 @@ impl Default for HealSettings {
             fix: true,
             sew: true,
             sewing_tolerance: 1e-3,
+            merge_faces: true,
         }
     }
 }
@@ -307,13 +311,15 @@ impl OcctKernel {
         })
     }
 
-    /// Heals a body in place (ShapeFix + sewing). Face ids change.
+    /// Heals a body in place (ShapeFix, sewing, same-surface merge). Face
+    /// ids change.
     pub fn heal(&self, body: BodyId, settings: HealSettings) -> KResult<HealReport> {
         self.call(move |ctx| {
             let opts = ffi::HealOptions {
                 fix: settings.fix,
                 sew: settings.sew,
                 sewing_tolerance: settings.sewing_tolerance,
+                merge_faces: settings.merge_faces,
             };
             let r =
                 ffi::heal(ctx.store(), body.0, &opts).map_err(|e| map_err(e, body, None, None))?;
@@ -322,6 +328,7 @@ impl OcctKernel {
                 failed_faces: r.failed_faces.into_iter().map(FaceId).collect(),
                 faces_before: r.faces_before,
                 faces_after: r.faces_after,
+                faces_merged: r.faces_merged,
             })
         })
     }

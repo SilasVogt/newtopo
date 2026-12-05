@@ -20,6 +20,9 @@ pub struct InfoArgs {
     /// Skip healing on import.
     #[arg(long)]
     pub no_heal: bool,
+    /// Keep neighbouring faces that lie on the same surface apart.
+    #[arg(long)]
+    pub no_merge_faces: bool,
     /// Sewing tolerance in model units.
     #[arg(long, default_value_t = 1e-3)]
     pub sewing_tol: f64,
@@ -251,7 +254,7 @@ pub fn render_text(r: &InfoReport) -> String {
         for f in &h.fixes {
             let _ = writeln!(s, "        - {f}");
         }
-        if h.faces_after < h.faces_before {
+        if h.faces_after + h.faces_merged < h.faces_before {
             let _ = writeln!(
                 s,
                 "        ! faces are missing after healing: the file is probably damaged; re-export it, \
@@ -295,6 +298,7 @@ pub fn run(a: &InfoArgs) -> Result<()> {
     }
     let opts = ImportOptions {
         heal: !a.no_heal,
+        merge_faces: !a.no_merge_faces,
         sewing_tolerance: a.sewing_tol,
         units: a.units.clone(),
         timeout: Duration::from_secs(a.timeout),
