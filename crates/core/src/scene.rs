@@ -1442,13 +1442,18 @@ pub fn rule_owns(r: &Rule, p: &PatchId) -> bool {
 /// A blocking issue as the gate compares it: its kind and CAD face.
 type BlockKey = (eval::IssueKind, Option<FaceId>);
 
-/// The blocking issues (all but fan fallbacks) of `mesh`, as keys.
+/// The blocking issues (all but fan fallbacks) of `mesh`, as keys, sorted:
+/// validation lists some issues in hash-map order, so the same output can
+/// list them in another order; sorted keys compare as the multiset they
+/// are (duplicates kept).
 fn block_keys(issues: &[Issue], mesh: Option<&OutputMesh>) -> Vec<BlockKey> {
-    issues
+    let mut keys: Vec<BlockKey> = issues
         .iter()
         .filter(|i| i.kind != eval::IssueKind::FanFallback)
         .map(|i| (i.kind, mesh.and_then(|m| issue_face(m, i))))
-        .collect()
+        .collect();
+    keys.sort_by_key(|&(kind, face)| (kind as u8, face.map(|f| f.0)));
+    keys
 }
 
 /// CAD face of the polygon an issue is about.
@@ -1574,6 +1579,40 @@ mod added_issue_tests {
         let old = [connect(1, &[7, 8], 8)];
         let new = [connect(1, &[8], 8), connect(2, &[7], 43)];
         assert_eq!(new_line_faces(&old, &new, faces), vec![FaceId(7)]);
+    }
+
+    /// Validation lists some issues in hash-map order; the kept keys must
+    /// not depend on it (a debug check compares them with a fresh list).
+    #[test]
+    fn blocking_keys_do_not_depend_on_the_issue_order() {
+        let poly = |f| OutPolygon {
+            verts: vec![],
+            face: FaceId(f),
+            normals: vec![],
+            fan_fallback: false,
+        };
+        let mesh = OutputMesh {
+            polygons: vec![poly(3), poly(9)],
+            ..Default::default()
+        };
+        let issue = |kind: IssueKind, polygon| Issue {
+            kind,
+            message: String::new(),
+            polygon,
+            vertices: vec![],
+        };
+        let mut issues = vec![
+            issue(NonManifold, None),
+            issue(MissingEdge, None),
+            issue(Flipped, Some(1)),
+            issue(NonManifold, None),
+            issue(FanFallback, Some(0)),
+            issue(Flipped, Some(0)),
+        ];
+        let keys = block_keys(&issues, Some(&mesh));
+        issues.reverse();
+        assert_eq!(block_keys(&issues, Some(&mesh)), keys);
+        assert_eq!(keys.len(), 5, "fan fallbacks left out, duplicates kept");
     }
 
     #[test]
