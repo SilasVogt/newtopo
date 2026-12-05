@@ -1487,6 +1487,7 @@ fn new_line_faces(
 /// The first issue that wasn't there before (a body can have old ones, for
 /// example from its import), or the first of all.
 fn first_added<'a>(issues: &'a [Issue], mesh: &OutputMesh, mut before: Vec<BlockKey>) -> &'a Issue {
+    debug_assert!(!issues.is_empty(), "called only when the op adds issues");
     issues
         .iter()
         .find(|i| {

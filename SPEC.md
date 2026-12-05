@@ -933,8 +933,10 @@ Adds lines that follow the way a face bends.
   Grid, Slice or auto-fill.
 - New segments on a curved edge can bulge past a neighbouring face's opposite
   edge while that edge is still coarse, which would fold the neighbour's
-  polygon. The op is refused; the toast says to add lines along that edge
-  first, or to try another count if the fold is on the selected face itself.
+  polygon. The op is refused; when the folded polygon belongs to a face and
+  the op adds Connect, Grid or Slice lines, the toast says to add lines along
+  that edge first, or to try another count if the fold is on a face the op
+  gave lines. Other refusals give the generic reason.
   Refusals name a problem the op adds, not one the body already had.
 - **Connect vertices**: in vertex mode, Connect with 2+ selected vertices makes
   `Join` rules between consecutive vertices (a line over the surface).
