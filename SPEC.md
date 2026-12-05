@@ -237,8 +237,13 @@ evaluated output mesh. The output mesh is a cache, never the source of truth.
   the same surface (two quarter cylinders with the same axis and radius,
   three pieces of one plane), and every edge between them would become an
   output edge the CAD tool never showed. Neighbouring faces that lie on the
-  same plane, cylinder or other surface are joined into one face
-  (`ShapeUpgrade_UnifySameDomain`), so that edge goes away. Edges between
+  same surface are joined into one face (`ShapeUpgrade_UnifySameDomain`),
+  so that edge goes away. "The same surface" means: the same plane (also a
+  flat B-spline), the same cylinder, cone, sphere or torus, a cylinder and
+  an extrusion or revolution that is that cylinder, or one surface object
+  the file shares between the faces. Two curved B-spline (or other
+  free-form) faces on separately written but identical surfaces are not
+  recognised (OCCT 8.0.1 compares those only by identity) and stay split. Edges between
   different surfaces always stay, also when they are tangent (a fillet and
   its plane). Where a removed edge leaves a vertex between two pieces of
   one curve bounding the same two faces, the pieces are joined too; every

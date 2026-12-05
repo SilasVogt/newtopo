@@ -244,6 +244,7 @@ MergeOutcome merge_same_surface(const TopoDS_Shape &in) {
     // Pass 1, faces only: which edges disappear inside a merged face.
     MergeRun faces_only = run_unify(in, in_faces, false, keep_edges);
     if (faces_only.merged_out == 0) {
+      m.kept = static_cast<int>(kept.size());
       return m;
     }
     ShapeSet freed; // vertices of removed edges
@@ -743,7 +744,7 @@ HealResult heal(Store &s, uint32_t body, const HealOptions &o) {
     }
     if (!mo.skipped.empty()) {
       r.fixes.push_back(rust::String("same-surface merge skipped: " + mo.skipped));
-    } else if (mo.faces_in > 0) {
+    } else if (mo.faces_in > 0 || mo.kept > 0) {
       std::string m = "same-surface merge: " + std::to_string(mo.faces_in) + " faces merged into " +
                       std::to_string(mo.faces_out);
       if (mo.kept > 0) {
