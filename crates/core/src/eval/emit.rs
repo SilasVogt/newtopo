@@ -8,8 +8,80 @@ use super::ctx::BodyCtx;
 use crate::keys::EdgeKey;
 use crate::mesh::{OutEdge, OutEdgeKind, OutPolygon, OutVertex, OutputMesh};
 use glam::{DVec2, DVec3};
-use newtopo_kernel::{BodyId, EdgeId};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use newtopo_kernel::{BodyId, EdgeId, FaceId};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// Last complete emission request for each face of this evaluation cache's
+/// CAD body. Global polygon/vertex indices are deliberately absent.
+#[derive(Clone, Default)]
+pub(super) struct SampleCache(Vec<Option<Arc<FaceSamples>>>);
+
+struct FaceSamples {
+    uv: Vec<DVec2>,
+    points: Vec<[DVec3; 2]>, // position and normal; emission needs no derivatives
+}
+
+impl FaceSamples {
+    fn reuse(self: &Arc<Self>, uv: &[DVec2]) -> Option<Arc<Self>> {
+        if self.uv.len() != uv.len() {
+            return None;
+        }
+        if bytemuck::cast_slice::<_, u64>(uv) == bytemuck::cast_slice::<_, u64>(&self.uv) {
+            return Some(self.clone());
+        }
+
+        // Bridge replay can change half-edge numbering on an untouched
+        // face. Match the exact multiset and restore the caller's order;
+        // duplicate UVs pair in their original occurrence order.
+        let bits = |p: DVec2| p.to_array().map(f64::to_bits);
+        let order = |uv: &[DVec2]| {
+            let mut ids: Vec<_> = (0..uv.len()).collect();
+            ids.sort_unstable_by_key(|&i| (bits(uv[i]), i));
+            ids
+        };
+        let mut points = vec![[DVec3::ZERO; 2]; uv.len()];
+        for (old, new) in order(&self.uv).into_iter().zip(order(uv)) {
+            if bits(self.uv[old]) != bits(uv[new]) {
+                return None;
+            }
+            points[new] = self.points[old];
+        }
+        Some(Arc::new(Self {
+            uv: uv.to_vec(),
+            points,
+        }))
+    }
+}
+
+impl SampleCache {
+    fn sample(&mut self, ctx: &BodyCtx, face: FaceId, uv: Vec<DVec2>) -> Arc<FaceSamples> {
+        let evaluate = |uv: &[DVec2]| -> Vec<_> {
+            ctx.face_eval(face, uv)
+                .into_iter()
+                .map(|e| [e.p, e.n])
+                .collect()
+        };
+        let idx = face.idx();
+        if self.0.len() <= idx {
+            self.0.resize_with(idx + 1, || None);
+        }
+        let slot = &mut self.0[idx];
+        if let Some(batch) = slot.as_ref().and_then(|last| last.reuse(&uv)) {
+            debug_assert_eq!(
+                bytemuck::cast_slice::<_, u64>(&batch.points),
+                bytemuck::cast_slice::<_, u64>(&evaluate(&uv))
+            );
+            *slot = Some(batch.clone());
+            return batch;
+        }
+        let points = evaluate(&uv);
+        let complete = points.len() == uv.len();
+        let batch = Arc::new(FaceSamples { uv, points });
+        *slot = complete.then(|| batch.clone());
+        batch
+    }
+}
 
 pub fn emit(
     ctx: &BodyCtx,
@@ -20,8 +92,31 @@ pub fn emit(
     sharp_deg: f64,
     fan: &HashSet<usize>,
 ) -> OutputMesh {
+    emit_with(
+        ctx,
+        body,
+        mesh,
+        pole_target,
+        hard,
+        sharp_deg,
+        fan,
+        &mut SampleCache::default(),
+        &mesh.all_region_walks(),
+    )
+}
+
+pub(super) fn emit_with(
+    ctx: &BodyCtx,
+    body: BodyId,
+    mesh: &HMesh,
+    pole_target: &HashMap<EdgeId, usize>,
+    hard: &HashMap<EdgeKey, bool>,
+    sharp_deg: f64,
+    fan: &HashSet<usize>,
+    samples: &mut SampleCache,
+    walks: &HashMap<usize, Vec<Vec<usize>>>,
+) -> OutputMesh {
     let fv = |v: usize| mesh.final_v(v, pole_target);
-    let walks = mesh.all_region_walks();
     let mut regions: Vec<usize> = walks
         .keys()
         .copied()
@@ -87,9 +182,9 @@ pub fn emit(
         });
     }
     // Kernel evaluations batched per face (one call per face, SPEC §3.4).
-    let mut batch: BTreeMap<newtopo_kernel::FaceId, Vec<DVec2>> = BTreeMap::new();
+    let mut batch = vec![Vec::new(); ctx.faces.len()];
     let mut ask = |f: newtopo_kernel::FaceId, uv: DVec2| -> (newtopo_kernel::FaceId, usize) {
-        let l = batch.entry(f).or_default();
+        let l = &mut batch[f.idx()];
         l.push(uv);
         (f, l.len() - 1)
     };
@@ -120,29 +215,27 @@ pub fn emit(
     // Edge path requests.
     let mut hs: Vec<usize> = mesh.alive_he().collect();
     hs.sort();
-    let mut path_req: HashMap<usize, (newtopo_kernel::FaceId, usize, usize)> = HashMap::new();
+    let mut path_req = vec![None; mesh.he.len()];
     for &h in &hs {
         let he = &mesh.he[h];
         if he.p3.is_some() || he.uv.is_empty() {
             continue;
         }
-        let mut uv = he.uv.clone();
-        if uv.len() == 2 {
-            let (a, b) = (uv[0], uv[1]);
-            uv = (0..=12).map(|i| a + (b - a) * (i as f64 / 12.0)).collect();
+        let uv = &mut batch[he.face.idx()];
+        let first = uv.len();
+        if let [a, b] = he.uv[..] {
+            uv.extend((0..=12).map(|i| a + (b - a) * (i as f64 / 12.0)));
+        } else {
+            uv.extend_from_slice(&he.uv);
         }
-        let (f, first) = ask(he.face, uv[0]);
-        for q in &uv[1..] {
-            ask(he.face, *q);
-        }
-        path_req.insert(h, (f, first, uv.len()));
+        path_req[h] = Some(first..uv.len());
     }
-    let evals: BTreeMap<newtopo_kernel::FaceId, Vec<newtopo_kernel::SurfEval>> = batch
-        .iter()
-        .map(|(f, uvs)| (*f, ctx.face_eval(*f, uvs)))
+    let evals: Vec<_> = batch
+        .into_iter()
+        .enumerate()
+        .map(|(f, uvs)| (!uvs.is_empty()).then(|| samples.sample(ctx, FaceId(f as u32), uvs)))
         .collect();
-    let got =
-        |r: (newtopo_kernel::FaceId, usize)| evals.get(&r.0).and_then(|v| v.get(r.1)).copied();
+    let got = |(f, i): (FaceId, usize)| evals[f.idx()].as_ref()?.points.get(i).map(|p| p[1]);
     // Polygons, rotated to start at the smallest index, sorted.
     let mut opolys: Vec<OutPolygon> = Vec::new();
     for (pi, (corners, r)) in polys.iter().enumerate() {
@@ -153,7 +246,7 @@ pub fn emit(
         for k in 0..n {
             let (v, h) = corners[(start + k) % n];
             verts.push(idx[&v]);
-            let nrm = poly_reqs[pi][(start + k) % n].and_then(got).map(|e| e.n);
+            let nrm = poly_reqs[pi][(start + k) % n].and_then(got);
             normals.push(nrm.unwrap_or_else(|| corner_normal(ctx, mesh, h)));
         }
         let face = mesh.he[corners[0].1].face;
@@ -199,13 +292,11 @@ pub fn emit(
         {
             is_hard = o;
         }
-        let mut path = match path_req.get(&h) {
-            Some(&(f, first, n)) => match evals.get(&f) {
-                Some(ev) if ev.len() >= first + n => {
-                    ev[first..first + n].iter().map(|e| e.p).collect()
-                }
-                _ => he_path3(ctx, mesh, h),
-            },
+        let samples = path_req[h]
+            .as_ref()
+            .and_then(|range| evals[he.face.idx()].as_ref()?.points.get(range.clone()));
+        let mut path = match samples {
+            Some(points) => points.iter().map(|p| p[0]).collect(),
             None => he_path3(ctx, mesh, h),
         };
         if ia > ib {
@@ -260,4 +351,45 @@ fn corner_normal(ctx: &BodyCtx, mesh: &HMesh, h: usize) -> DVec3 {
         return e.n;
     }
     DVec3::Z
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use newtopo_kernel::mock::MockKernel;
+
+    #[test]
+    fn reuse_only_exact_surface_samples_in_the_requested_order() {
+        let k = Arc::new(MockKernel::new());
+        let b = k.add_box(DVec3::ONE);
+        let ctx = BodyCtx::build(k, b).unwrap();
+        let mut cache = SampleCache::default();
+        let uv = vec![DVec2::ZERO, DVec2::X];
+        let first = cache.sample(&ctx, FaceId(0), uv.clone());
+        assert!(Arc::ptr_eq(
+            &first,
+            &cache.sample(&ctx, FaceId(0), uv.clone())
+        ));
+        assert!(!Arc::ptr_eq(
+            &first,
+            &cache.sample(&ctx, FaceId(1), uv.clone())
+        ));
+        let mut signed = uv.clone();
+        signed[0].x = -0.0;
+        assert!(first.reuse(&signed).is_none());
+        assert!(!Arc::ptr_eq(&first, &cache.sample(&ctx, FaceId(0), signed)));
+        assert!(first.reuse(&[uv[0], uv[0]]).is_none());
+        let reversed = first.reuse(&[uv[1], uv[0]]).unwrap();
+        assert_eq!(reversed.points, [first.points[1], first.points[0]]);
+        let repeats = cache.sample(&ctx, FaceId(0), vec![uv[0], uv[1], uv[0]]);
+        assert!(repeats.reuse(&[uv[0], uv[1], uv[1]]).is_none());
+        assert_eq!(
+            repeats.reuse(&[uv[0], uv[0], uv[1]]).unwrap().points,
+            [first.points[0], first.points[0], first.points[1]]
+        );
+        assert_eq!(
+            cache.sample(&ctx, FaceId(0), vec![uv[1]]).points,
+            [first.points[1]]
+        );
+    }
 }

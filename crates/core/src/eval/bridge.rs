@@ -162,6 +162,54 @@ pub fn chart_for<'a>(ctx: &'a BodyCtx, mesh: &HMesh, r: usize, walks: &[Vec<usiz
     Chart::Plane { o, e1, e2 }
 }
 
+// Keep the same lift across a seam for full paths and for queries that
+// need only their corners. A fill edge without UVs stays at the last UV.
+fn lifted_ends(fg: &FaceGeom, uv: &[DVec2], prev: Option<DVec2>) -> (DVec2, DVec2, DVec2) {
+    let a = uv.first().copied().or(prev).unwrap_or(DVec2::ZERO);
+    let b = uv.last().copied().unwrap_or(a);
+    let shift = prev.map_or(DVec2::ZERO, |p| fg.lift_near(a, p) - a);
+    (a + shift, b + shift, shift)
+}
+
+impl Chart<'_> {
+    /// Vertex polygon and end-to-start displacement in a single face chart.
+    fn face_corners(
+        &self,
+        fg: &FaceGeom,
+        mesh: &HMesh,
+        walk: &[usize],
+        mut corner: impl FnMut(DVec2),
+    ) -> DVec2 {
+        let mut prev = None;
+        let mut first = DVec2::ZERO;
+        for &h in walk {
+            let (a, b, _) = lifted_ends(fg, &mesh.he[h].uv, prev);
+            let d = self.d(a);
+            if prev.is_none() {
+                first = d;
+            }
+            corner(d);
+            prev = Some(b);
+        }
+        self.d(prev.unwrap_or(DVec2::ZERO)) - first
+    }
+
+    pub(super) fn vertex_polygon(&self, ctx: &BodyCtx, mesh: &HMesh, walk: &[usize]) -> Vec<DVec2> {
+        if let Chart::Face { fg, .. } = self {
+            let mut poly = Vec::with_capacity(walk.len());
+            self.face_corners(fg, mesh, walk, |p| poly.push(p));
+            poly
+        } else {
+            // Plane charts use the lifted 3D boundary path.
+            walk_geom(ctx, mesh, self, walk, &|v| v)
+                .occ
+                .into_iter()
+                .map(|o| o.d)
+                .collect()
+        }
+    }
+}
+
 pub fn walk_geom(
     ctx: &BodyCtx,
     mesh: &HMesh,
@@ -178,23 +226,14 @@ pub fn walk_geom(
         let he = &mesh.he[h];
         let (raw0, dpath) = match chart {
             Chart::Face { fg, .. } => {
-                let mut uv = he.uv.clone();
-                if uv.is_empty() {
-                    uv = vec![
-                        raw_cur.unwrap_or(DVec2::ZERO),
-                        raw_cur.unwrap_or(DVec2::ZERO),
-                    ];
-                }
-                let s = match raw_cur {
-                    Some(c) => fg.lift_near(uv[0], c) - uv[0],
-                    None => DVec2::ZERO,
+                let (a, b, shift) = lifted_ends(fg, &he.uv, raw_cur);
+                raw_cur = Some(b);
+                let path = if he.uv.is_empty() {
+                    vec![chart.d(a); 2]
+                } else {
+                    he.uv.iter().map(|p| chart.d(*p + shift)).collect()
                 };
-                let lifted: Vec<DVec2> = uv.iter().map(|p| *p + s).collect();
-                raw_cur = Some(*lifted.last().unwrap());
-                (
-                    lifted[0],
-                    lifted.iter().map(|p| chart.d(*p)).collect::<Vec<_>>(),
-                )
+                (a, path)
             }
             Chart::Plane { o, e1, e2 } => {
                 let p3 = he_path3(ctx, mesh, h);
@@ -417,6 +456,55 @@ impl BridgeState {
             reg_he.entry(mesh.he[h].region).or_default().push(h);
         }
         BridgeState { adj, reg_he }
+    }
+
+    /// The bridge loop stops on a closed walk with distinct vertices.
+    /// Auto-fill also leaves triangles and quads alone. Check this common
+    /// case before computing or replaying a region signature.
+    pub(super) fn finished_polygon(
+        &self,
+        ctx: &BodyCtx,
+        mesh: &HMesh,
+        poles: &HashMap<EdgeId, usize>,
+        r: usize,
+    ) -> bool {
+        let Some(hs) = self.reg_he.get(&r) else {
+            return false;
+        };
+        if !(3..=4).contains(&hs.len()) || mesh.regions[r].multi {
+            return false;
+        }
+        let face = mesh.regions[r].face;
+        let mut walk = [0; 4];
+        let mut verts = [0; 4];
+        let mut h = hs[0];
+        for i in 0..hs.len() {
+            let he = &mesh.he[h];
+            let v = mesh.final_v(he.from, poles);
+            if !he.alive
+                || he.region != r
+                || he.face != face
+                || he.uv.is_empty()
+                || verts[..i].contains(&v)
+            {
+                return false;
+            }
+            walk[i] = h;
+            verts[i] = v;
+            h = he.next;
+        }
+        if h != hs[0] {
+            return false;
+        }
+        let fg = ctx.face(face);
+        let chart = Chart::Face {
+            fg,
+            sign: if fg.reversed { -1.0 } else { 1.0 },
+        };
+        chart
+            .face_corners(fg, mesh, &walk[..hs.len()], |_| {})
+            .length()
+            <= ctx.size * 1e-9 * 1e3
     }
 
     /// Walks (orbits) of a region.

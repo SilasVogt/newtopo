@@ -238,7 +238,21 @@ pub fn assemble(ctx: &BodyCtx, doc: &Document, body: BodyId, faces: &[FaceRes]) 
     for (e, list) in reg.iter_mut() {
         list.sort_by(|a, b| a.0.total_cmp(&b.0));
         let ts: Vec<f64> = list.iter().map(|x| x.0).collect();
-        let ps = ctx.kernel.edge_eval(ctx.kbody, *e, &ts).unwrap_or_default();
+        // The imported edge polyline contains exact kernel samples. Most
+        // registry lists ask only for its two ends. Never interpolate.
+        let samples = &ctx.edge_polys[e.idx()];
+        let endpoints: Option<Vec<_>> = ts
+            .iter()
+            .map(|t| {
+                [samples.first(), samples.last()]
+                    .into_iter()
+                    .flatten()
+                    .find(|(p, _)| p.to_bits() == t.to_bits())
+                    .map(|pair| pair.1)
+            })
+            .collect();
+        let ps = endpoints
+            .unwrap_or_else(|| ctx.kernel.edge_eval(ctx.kbody, *e, &ts).unwrap_or_default());
         if ps.len() != ts.len() {
             continue;
         }
@@ -265,8 +279,16 @@ pub fn assemble(ctx: &BodyCtx, doc: &Document, body: BodyId, faces: &[FaceRes]) 
         let fi = offset.partition_point(|&o| o <= i) - 1;
         (fi, i - offset[fi])
     };
+    // Same first (edge id, parameter) as scanning the ordered registry
+    // for every vertex, including merged items with multiple parameters.
+    let mut cad_anchor = vec![None; members.len()];
+    for (&edge, list) in &reg {
+        for &(t, item) in list {
+            cad_anchor[item_v[item]].get_or_insert(Anchor::CadEdge { edge, t });
+        }
+    }
     let mut verts: Vec<GVert> = Vec::with_capacity(members.len());
-    for mem in &members {
+    for (v, mem) in members.iter().enumerate() {
         let mut keys: Vec<VertexKey> = Vec::new();
         for &i in mem {
             let (fi, g) = item_face(i);
@@ -283,19 +305,7 @@ pub fn assemble(ctx: &BodyCtx, doc: &Document, body: BodyId, faces: &[FaceRes]) 
             }
         }
         let mut pole = None;
-        if anchor.is_none() {
-            let mut best: Option<(EdgeId, f64)> = None;
-            for (e, list) in &reg {
-                if let Some((t, _)) = list.iter().find(|(_, it)| mem.contains(it))
-                    && best.is_none_or(|(be, _)| *e < be)
-                {
-                    best = Some((*e, *t));
-                }
-            }
-            if let Some((e, t)) = best {
-                anchor = Some(Anchor::CadEdge { edge: e, t });
-            }
-        }
+        anchor = anchor.or(cad_anchor[v]);
         if let Some(&(e, t)) = mem.iter().find_map(|i| pole_of.get(i)) {
             pole = Some(e);
             if anchor.is_none() {
@@ -456,6 +466,7 @@ pub fn assemble(ctx: &BodyCtx, doc: &Document, body: BodyId, faces: &[FaceRes]) 
         };
         let arcs: Vec<f64> = ex_arcs.iter().map(|x| x.1).collect();
         let lid = LoopId::Cad(lp.clone());
+        let mut placeholders = Vec::new();
         for (k, s) in placeholder_positions(total_len, &arcs, start, nmin) {
             // Arc → (edge, t).
             let mut i = 0;
@@ -480,12 +491,33 @@ pub fn assemble(ctx: &BodyCtx, doc: &Document, body: BodyId, faces: &[FaceRes]) 
                 let f = (s - cum[i]) / (next_cum - cum[i]).max(1e-300);
                 (map[i].0, map[i].1 + (end_t - map[i].1) * f)
             };
-            let t = ctx
+            placeholders.push((k, e, t));
+        }
+        // Consecutive placeholders on one edge share one worker request.
+        // On a batch error retry individually, retaining each old fallback.
+        for group in placeholders.chunk_by_mut(|a, b| a.1 == b.1) {
+            let edge = group[0].1;
+            let ts: Vec<_> = group.iter().map(|p| p.2).collect();
+            let projected = ctx
                 .kernel
-                .project_to_edge(ctx.kbody, e, &[ctx.edge_point(e, t)])
+                .edge_eval(ctx.kbody, edge, &ts)
                 .ok()
-                .and_then(|v| v[0])
-                .unwrap_or(t);
+                .filter(|ps| ps.len() == ts.len())
+                .and_then(|ps| ctx.kernel.project_to_edge(ctx.kbody, edge, &ps).ok())
+                .filter(|ts| ts.len() == group.len());
+            for (i, (_, _, t)) in group.iter_mut().enumerate() {
+                let param = match &projected {
+                    Some(ps) => ps[i],
+                    None => ctx
+                        .kernel
+                        .project_to_edge(ctx.kbody, edge, &[ctx.edge_point(edge, *t)])
+                        .ok()
+                        .and_then(|ps| ps.first().copied().flatten()),
+                };
+                *t = param.unwrap_or(*t);
+            }
+        }
+        for (k, e, t) in placeholders {
             let key = VertexKey::Placeholder {
                 lp: lid.clone(),
                 i: k,
@@ -946,6 +978,17 @@ pub fn assemble(ctx: &BodyCtx, doc: &Document, body: BodyId, faces: &[FaceRes]) 
                     };
                     let (va, vb) = (sub(va, plo), sub(vb, phi));
                     inner.retain(|x| x.1 != va && x.1 != vb);
+                    if inner.is_empty() {
+                        let mut path = sub_path(&ge.pts, &ge.pars, plo, phi);
+                        let (a, b) = if fwd {
+                            (va, vb)
+                        } else {
+                            path.reverse();
+                            (vb, va)
+                        };
+                        segs.push((a, b, ge.owner, path, vec![gh / 2]));
+                        continue;
+                    }
                     let mut stops: Vec<(f64, usize)> = vec![(plo, va)];
                     stops.extend(inner);
                     stops.push((phi, vb));
@@ -1075,8 +1118,7 @@ pub fn assemble(ctx: &BodyCtx, doc: &Document, body: BodyId, faces: &[FaceRes]) 
         mesh.he[h].twin = Some(pick);
         mesh.he[pick].twin = Some(h);
     }
-    // 7. Positions and key index.
-    compute_positions(ctx, &mut mesh.verts);
+    // Walk construction uses the positions computed above and only marks vertices dead.
     mesh.rebuild_key_index();
     mesh
 }

@@ -48,6 +48,7 @@ pub struct RegionRecord {
 #[derive(Clone, Default)]
 pub struct EvalCache {
     generation: u64,
+    pub(super) samples: super::emit::SampleCache,
     pub stage1: HashMap<u64, (u64, Arc<Stage1>)>,
     pub stage3: HashMap<u64, (u64, (Arc<Arr>, Arc<Glued>))>,
     pub regions: HashMap<u64, (u64, Arc<RegionRecord>)>,
@@ -143,28 +144,39 @@ pub fn region_sig(
     autofill: bool,
 ) -> RegionSig {
     let walks = st.walks(mesh, r);
-    let desc = |h: usize| -> String {
+    // Compare canonical rotations using fixed-size digests. Include the
+    // exact floating-point inputs and their lengths, as opposed to their
+    // decimal Debug representations. Half-edge ids can change across edits.
+    let desc = |h: usize| {
         let e = &mesh.he[h];
         let fv = mesh.final_v(e.from, pole_target);
-        format!(
-            "{:?}|{:?}|{:?}|{}|{:?}|{:?}",
-            mesh.verts[fv].key, mesh.verts[e.from].key, e.owner, e.face.0, e.uv, e.p3
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (
+            &mesh.verts[fv].key,
+            &mesh.verts[e.from].key,
+            e.owner,
+            e.face,
         )
+            .hash(&mut hash);
+        e.uv.len().hash(&mut hash);
+        for p in &e.uv {
+            p.to_array().map(f64::to_bits).hash(&mut hash);
+        }
+        e.p3.as_ref().map(Vec::len).hash(&mut hash);
+        for p in e.p3.iter().flatten() {
+            p.to_array().map(f64::to_bits).hash(&mut hash);
+        }
+        hash.finish()
     };
-    let mut ws: Vec<(String, Vec<usize>)> = walks
+    let mut ws: Vec<_> = walks
         .iter()
         .map(|w| {
-            let ds: Vec<String> = w.iter().map(|&h| desc(h)).collect();
-            let start = (0..w.len())
-                .min_by(|&a, &b| ds[a].cmp(&ds[b]).then(a.cmp(&b)))
-                .unwrap_or(0);
-            let n = w.len();
-            let rot: Vec<usize> = (0..n).map(|k| w[(start + k) % n]).collect();
-            let s: String = (0..n)
-                .map(|k| ds[(start + k) % n].as_str())
-                .collect::<Vec<_>>()
-                .join(";");
-            (s, rot)
+            let mut ds: Vec<_> = w.iter().map(|&h| desc(h)).collect();
+            let start = (0..ds.len()).min_by_key(|&i| ds[i]).unwrap_or(0);
+            ds.rotate_left(start);
+            let mut occ = w.clone();
+            occ.rotate_left(start);
+            (ds, occ)
         })
         .collect();
     ws.sort_by(|a, b| a.0.cmp(&b.0));
@@ -174,12 +186,12 @@ pub fn region_sig(
         .flatten()
         .map(|&h| mesh.final_v(mesh.he[h].from, pole_target))
         .collect();
-    let mut pairs: Vec<String> = Vec::new();
+    let mut pairs = Vec::new();
     for &v in &verts {
         if let Some(l) = st.adj.get(&v) {
             for &x in l {
                 if verts.contains(&x) {
-                    pairs.push(format!("{:?}-{:?}", mesh.verts[v].key, mesh.verts[x].key));
+                    pairs.push((&mesh.verts[v].key, &mesh.verts[x].key));
                 }
             }
         }
@@ -187,19 +199,13 @@ pub fn region_sig(
     pairs.sort();
     pairs.dedup();
     let reg = &mesh.regions[r];
-    let full = format!(
-        "{}|{}|{}|{}||{}",
-        reg.face.0,
-        reg.multi,
-        autofill,
-        ws.iter()
-            .map(|w| w.0.as_str())
-            .collect::<Vec<_>>()
-            .join("#"),
-        pairs.join(",")
-    );
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (reg.face, reg.multi, autofill, pairs, ws.len()).hash(&mut hash);
+    for (descs, _) in &ws {
+        descs.hash(&mut hash);
+    }
     RegionSig {
-        key: hash_str(&full),
+        key: hash.finish(),
         occ: ws.into_iter().flat_map(|w| w.1).collect(),
     }
 }

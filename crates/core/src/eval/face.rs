@@ -12,12 +12,13 @@ use crate::keys::{SplitId, VertexKey};
 use glam::DVec2;
 use newtopo_kernel::{BodyId, UvClass};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub struct Stage1 {
     pub curves: Vec<ACurve>,
     pub events: Vec<AEvent>,
-    pub arr: Arr,
-    pub glued: Glued,
+    pub arr: Arc<Arr>,
+    pub glued: Arc<Glued>,
     pub patches: Vec<Patch>,
     /// Inside cell → patch index.
     pub cell_patch: Vec<Option<usize>>,
@@ -43,41 +44,52 @@ fn snap_events(fg: &FaceGeom, curves: &[ACurve], events: &mut [AEvent]) {
     let tol = fg.eps * 4.0;
     // Segment grid in metric space.
     let cell = (fg.size_uv() * fg.metric.max_element() / 64.0).max(tol * 8.0);
-    let mut grid: HashMap<(i64, i64), Vec<(usize, usize)>> = HashMap::new();
+    // Index the event cells. Long, diagonal trim segments can span
+    // thousands of empty cells on a face with only a handful of corners.
+    let cell_of = |p: DVec2| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64);
+    let mut grid: HashMap<_, Vec<usize>> = HashMap::new();
+    for (i, event) in events.iter().enumerate() {
+        grid.entry(cell_of(fg.m(event.uv))).or_default().push(i);
+    }
     for (ci, c) in curves.iter().enumerate() {
-        for j in 0..c.pts.len().saturating_sub(1) {
-            let a = fg.m(c.pts[j]);
-            let b = fg.m(c.pts[j + 1]);
-            let lo = a.min(b) - DVec2::splat(tol);
-            let hi = a.max(b) + DVec2::splat(tol);
-            let (x0, y0) = ((lo.x / cell).floor() as i64, (lo.y / cell).floor() as i64);
-            let (x1, y1) = ((hi.x / cell).floor() as i64, (hi.y / cell).floor() as i64);
-            if (x1 - x0 + 1) * (y1 - y0 + 1) > 4096 {
+        for (j, pts) in c.pts.windows(2).enumerate() {
+            let (a, b) = (fg.m(pts[0]), fg.m(pts[1]));
+            let (x0, y0) = cell_of(a.min(b) - DVec2::splat(tol));
+            let (x1, y1) = cell_of(a.max(b) + DVec2::splat(tol));
+            let cells = (x1 - x0 + 1) * (y1 - y0 + 1);
+            if cells > 4096 {
                 continue;
             }
-            for x in x0..=x1 {
-                for y in y0..=y1 {
-                    grid.entry((x, y)).or_default().push((ci, j));
+            // Each event still sees segments in curve/segment order. Only
+            // the first match on a previously unreferenced curve is added.
+            let mut visit = |ids: &[usize]| {
+                for &id in ids {
+                    let e = &mut events[id];
+                    if e.inc.iter().any(|&(i, _)| i == ci) {
+                        continue;
+                    }
+                    let (d, t) = dist_point_seg(fg.m(e.uv), a, b);
+                    if d <= tol {
+                        e.inc.push((ci, c.par[j] + (c.par[j + 1] - c.par[j]) * t));
+                    }
+                }
+            };
+            if cells as usize > grid.len() {
+                for (&(x, y), ids) in &grid {
+                    if x0 <= x && x <= x1 && y0 <= y && y <= y1 {
+                        visit(ids);
+                    }
+                }
+            } else {
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        if let Some(ids) = grid.get(&(x, y)) {
+                            visit(ids);
+                        }
+                    }
                 }
             }
         }
-    }
-    for e in events.iter_mut() {
-        let m = fg.m(e.uv);
-        let key = ((m.x / cell).floor() as i64, (m.y / cell).floor() as i64);
-        let Some(list) = grid.get(&key) else { continue };
-        let mut add: Vec<(usize, f64)> = Vec::new();
-        for &(ci, j) in list {
-            if e.inc.iter().any(|(c, _)| *c == ci) || add.iter().any(|(c, _)| *c == ci) {
-                continue;
-            }
-            let c = &curves[ci];
-            let (d, t) = dist_point_seg(m, fg.m(c.pts[j]), fg.m(c.pts[j + 1]));
-            if d <= tol {
-                add.push((ci, c.par[j] + (c.par[j + 1] - c.par[j]) * t));
-            }
-        }
-        e.inc.extend(add);
     }
 }
 
@@ -249,7 +261,6 @@ pub fn split_pts(fg: &FaceGeom, s: &SplitLine) -> (Vec<DVec2>, bool, Option<DVec
 pub fn stage1(ctx: &BodyCtx, body: BodyId, fg: &FaceGeom, splits: &[&SplitLine]) -> Stage1 {
     let (mut curves, mut events) = boundary_curves_and_events(fg);
     let nb = curves.len();
-    let boundary: Vec<ACurve> = curves.clone();
     let mut split_curves: Vec<usize> = Vec::new();
     for s in splits {
         let (pts, closed, seed) = split_pts(fg, s);
@@ -269,7 +280,7 @@ pub fn stage1(ctx: &BodyCtx, body: BodyId, fg: &FaceGeom, splits: &[&SplitLine])
                 None
             }
         };
-        let out = clip(fg, &input, &boundary, &mut loc);
+        let out = clip(fg, &input, &curves[..nb], &mut loc);
         split_curves.extend(absorb(&mut curves, &mut events, out, 0));
     }
     let key_fn = |a: Owner, b: Owner, occ: u32| -> Option<VertexKey> {
@@ -284,7 +295,6 @@ pub fn stage1(ctx: &BodyCtx, body: BodyId, fg: &FaceGeom, splits: &[&SplitLine])
     };
     crossings(fg, &curves, &split_curves, &key_fn, &mut events);
     snap_events(fg, &curves, &mut events);
-    let _ = nb;
     let arr = Arr::build(curves.clone(), events.clone(), fg, &mut |p| {
         classify_inside(ctx, fg, p)
     });
@@ -479,8 +489,8 @@ pub fn stage1(ctx: &BodyCtx, body: BodyId, fg: &FaceGeom, splits: &[&SplitLine])
     Stage1 {
         curves,
         events,
-        arr,
-        glued,
+        arr: Arc::new(arr),
+        glued: Arc::new(glued),
         patches,
         cell_patch,
     }
@@ -491,7 +501,7 @@ pub fn stage1(ctx: &BodyCtx, body: BodyId, fg: &FaceGeom, splits: &[&SplitLine])
 pub fn stage3(ctx: &BodyCtx, fg: &FaceGeom, s1: &Stage1, lines: &[GLine]) -> (Arr, Glued) {
     let mut curves = s1.curves.clone();
     let mut events = s1.events.clone();
-    let stoppers = s1.curves.clone();
+    let stoppers = &s1.curves;
     let mut line_curves: Vec<usize> = Vec::new();
     for gl in lines {
         let input = ClipInput {
@@ -504,8 +514,8 @@ pub fn stage3(ctx: &BodyCtx, fg: &FaceGeom, s1: &Stage1, lines: &[GLine]) -> (Ar
             end_keys: gl.end_keys.clone(),
         };
         let mut loc = |uv: DVec2| s1.locate(fg, uv);
-        let mut out = clip(fg, &input, &stoppers, &mut loc);
-        refine_boundary_hits(ctx, fg, gl, &stoppers, &mut out);
+        let mut out = clip(fg, &input, stoppers, &mut loc);
+        refine_boundary_hits(ctx, fg, gl, stoppers, &mut out);
         line_curves.extend(absorb(&mut curves, &mut events, out, 0));
     }
     let key_fn = |a: Owner, b: Owner, occ: u32| -> Option<VertexKey> {

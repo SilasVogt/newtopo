@@ -252,3 +252,78 @@ fn perf_frame_and_edit_paths() {
         ms(bend)
     );
 }
+
+/// A single corrugated solid of revolution: 1,998 conical bands and two
+/// planar caps. Time only the first evaluation, after import and indexing.
+#[test]
+#[ignore = "timing; run with --release -- --ignored --nocapture"]
+fn perf_2000_face_rebuild() {
+    use newtopo_kernel::occt::{CadFormat, OcctKernel};
+    use newtopo_testmodels::{RefModel, node, write_model_brep};
+    use std::sync::Arc;
+
+    let model = RefModel {
+        name: "corrugated_shaft",
+        build: |b| {
+            let mut profile = vec![(0.0, 0.0)];
+            for i in 0..=1998 {
+                profile.push((10.0 + f64::from(i % 2), f64::from(i)));
+            }
+            profile.push((0.0, 1998.0));
+            let solid = b.revolve(&profile, (-1, -1))?;
+            Ok(vec![node(
+                "Shaft",
+                -1,
+                solid as i32,
+                "",
+                None,
+                glam::DMat4::IDENTITY,
+            )])
+        },
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shaft.brep");
+    write_model_brep(&model, &path).unwrap();
+    let k = Arc::new(OcctKernel::new());
+    let file = k.import_file(&path, CadFormat::Brep, 0.001).unwrap();
+    assert_eq!(file.bodies.len(), 1);
+    let bb = file.bodies.into_iter().next().unwrap();
+    let mut scene = newtopo_core::Scene::new(k);
+    let b = scene
+        .add_kernel_body(bb.body, bb.attrs, Default::default(), None)
+        .unwrap();
+    assert_eq!(scene.ctx(b).unwrap().topo.faces.len(), 2000);
+    let t = Instant::now();
+    let mesh = scene.output_of(b).unwrap();
+    println!(
+        "2,000 CAD faces: cold evaluation {:?}, {} polygons, {} vertices",
+        t.elapsed(),
+        mesh.polygons.len(),
+        mesh.vertices.len()
+    );
+    let face = scene
+        .ctx(b)
+        .unwrap()
+        .topo
+        .face_ids()
+        .find(|&f| scene.ctx(b).unwrap().face(f).info.kind == newtopo_kernel::SurfaceKind::Cone)
+        .unwrap();
+    let t = Instant::now();
+    scene
+        .apply(Op::Connect {
+            patches: PatchSel {
+                body: Some(b),
+                faces: vec![face.0],
+                ..Default::default()
+            },
+            a: 8,
+            b: 0,
+            start_on_seam: false,
+        })
+        .unwrap();
+    let _ = scene.output();
+    println!(
+        "2,000 CAD faces: one-band Connect A=8 + output {:?}",
+        t.elapsed()
+    );
+}
